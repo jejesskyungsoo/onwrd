@@ -1,0 +1,25 @@
+# Local environments and build outputs
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+test-results/
+playwright-report/
+.vercel/
+.env
+.env.*
+!.env.example
+.local/
+FILES/
+data/
+*.db
+*.db-*
+*.sqlite*
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.log

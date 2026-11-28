@@ -1,0 +1,16 @@
+.venv/
+.local/
+FILES/
+data/
+node_modules/
+.env
+.env.*
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.sqlite*
+*.db
+tests/
+test-results/
+playwright-report/

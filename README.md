@@ -1,0 +1,77 @@
+# ONWRD
+
+ONWRD menghubungkan order, proses pekerjaan, penugasan, dan pendapatan untuk Bidang Inspeksi Umum PT SUCOFINDO Cabang Semarang. Portofolio yang tersedia adalah PIK, LSI, KSP, Batu Bara, dan Mineral. TKDN menjadi referensi awal pada PIK.
+
+## Menjalankan pada Windows
+
+Gunakan PowerShell dari root proyek. Prasyaratnya Python 3.12, Node.js 22.12 atau lebih baru, npm, dan Git. Microsoft Edge diperlukan untuk rangkaian uji browser.
+
+~~~powershell
+.\setup.ps1 -ImportSources
+.\start.ps1
+~~~
+
+Buka **http://127.0.0.1:8000**. Bila belum ada admin lokal, kredensial awal tersedia di **.local/first-login.txt**. Gunakan menu akun untuk mengganti kata sandi. Tutup server dengan Ctrl+C. Instalasi yang sudah disiapkan dapat langsung menggunakan **.\start.ps1**.
+
+- **.\start.ps1 -Dev** menjalankan Vite pada port 5173 dan FastAPI pada port 8000. Vite memproksi **/api** ke backend.
+- **.\start.ps1 -Port 8001** mengubah port HTTP.
+- **.\start.ps1 -Demo -Port 8001** memakai database demo terpisah. Gunakan kredensial di **.local/demo-first-login.txt**. Reset demo memerlukan konfirmasi dan mempertahankan akun, portofolio, serta audit.
+- **.\start.ps1 -Sqlite** menyediakan opsi offline dengan SQLite. Kredensial berada di **.local/sqlite-first-login.txt**. Data yang diimpor ke PostgreSQL menggunakan penyimpanan yang berbeda.
+- Jika Python 3.12 tersedia di path khusus, gunakan **.\setup.ps1 -Python312 'C:\...\python.exe'**. Skrip menggunakan interpreter dari **.venv**. Bila PowerShell membatasi aktivasi, gunakan **.\.venv\Scripts\python.exe** atau jalankan skrip dengan izin proses sesuai kebijakan workstation.
+
+Secara default skrip menjalankan PostgreSQL embedded pada loopback. Database, log, dan kredensial lokal tersimpan di **.local/**. Gunakan **npm.cmd run db:local** pada terminal terpisah jika ingin mempertahankan PostgreSQL saat menjalankan perintah administrasi dari terminal lain. Embedded PostgreSQL tersedia melalui paket npm opsional. Untuk instalasi PostgreSQL sendiri, isi **DATABASE_URL** pada **.env**.
+
+## Sumber data dan impor
+
+Default **ONWRD_SOURCE_DIR** adalah **../FILES**. Importer membaca XLSX asli secara read-only. Direktori sumber dapat ditentukan di **.env**. Contoh dari root proyek dengan PostgreSQL lokal berjalan.
+
+~~~powershell
+.\start.ps1 -PrepareOnly -ImportSources
+~~~
+
+Dengan **DATABASE_URL** telah dimuat atau diatur di PowerShell, impor dataset tertentu atau lakukan preview.
+
+~~~powershell
+.\.venv\Scripts\python.exe -X utf8 -m onwrd.cli import-sources --dataset revenue --preview
+.\.venv\Scripts\python.exe -X utf8 -m onwrd.cli import-sources --dataset revenue
+~~~
+
+Impor resmi mencatat hash dan ringkasan validasi per file. Workbook dengan byte identik aman dijalankan ulang. Pergantian versi file resmi meminta rekonsiliasi terlebih dahulu agar transaksi koreksi dan kandidat duplikasi tidak menumpuk. Urutan impor pada dataset lengkap adalah pendapatan, kebutuhan fitur, workflow, kompetensi, lalu workload. Impor aktual melalui browser mendukung order, produk, dan target RKAP dengan template, pilihan sheet, pemetaan kolom, preview, serta apply atomik. Gunakan ID ONWRD untuk kolom yang merujuk tabel lain.
+
+## Arsitektur dan perilaku data
+
+- **frontend/** berisi React/Vite dengan navigasi, form, drill-down, dan laporan.
+- **onwrd/** berisi FastAPI, aturan domain, analitik, impor, dan skema SQLAlchemy. **migrations/** menyimpan migrasi Alembic.
+- **/api/records/meta** mendeskripsikan field dan hak akses untuk sesi aktif. **/api/records/{resource}** mendukung daftar berhalaman, sort, filter, detail, dan mutasi sesuai peran. Aksi domain, analitik, dan Excel berada di endpoint khusus.
+- Sesi menggunakan cookie HttpOnly dengan token dari server. Kata sandi disimpan sebagai hash Argon2id. RBAC divalidasi di API. Versi record mendeteksi edit bersamaan. Aksi yang mengubah status dan peristiwa impor dicatat ke log audit append-only.
+- Dashboard menggunakan laporan historis bertanda yang dipisahkan per mata uang. Jurnal yang diakui dan transaksi sumber yang telah diklasifikasi adalah basis realisasi terpisah. Forecast tervalidasi, target RKAP, PAD, pembayaran, dan transaksi ledger memiliki tabel serta perhitungan sendiri.
+- Rincian mapping, aturan bisnis yang masih terbuka, dan cakupan pengujian tersedia di [docs/IMPLEMENTASI.md](docs/IMPLEMENTASI.md).
+
+## Pengujian
+
+~~~powershell
+.\test.ps1
+# Lakukan sebelum pengujian PostgreSQL bila belum ada server lokal aktif.
+npm.cmd run db:local
+# Jalankan pada terminal lain saat database lokal aktif.
+.\test.ps1 -Postgres -ReconcileSources
+~~~
+
+Pengujian API standar menggunakan database SQLite sementara. Opsi PostgreSQL membuat database uji yang terisolasi pada loopback. Rekonsiliasi membaca file asli dan membandingkan jumlah baris, mata uang, tanda transaksi, total bertanda, dan kandidat duplikasi dengan database lokal. Playwright memulai server sendiri untuk alur yang menulis data uji.
+
+Untuk uji browser read-only terhadap impor aktual, jalankan ONWRD, lalu set **ONWRD_UI_REAL_URL** pada terminal pengujian ke URL loopback aplikasi dan jalankan **npm.cmd run test:e2e**. Pengujian aktual memakai akun bootstrap lokal selama kata sandi awal masih aktif.
+
+## Neon PostgreSQL dan Vercel
+
+1. Setelah persetujuan perusahaan, buat database dan role pada Neon. Salin **.env.example** menjadi **.env** untuk konfigurasi lokal. Atur **DATABASE_URL** ke endpoint pooled dengan TLS dan **DIRECT_DATABASE_URL** ke endpoint langsung untuk migrasi. Untuk demo gunakan koneksi terpisah.
+2. Jalankan migrasi melalui **.\.venv\Scripts\python.exe -m alembic upgrade head**, lalu buat admin awal secara interaktif dengan **.\.venv\Scripts\python.exe -m onwrd.cli bootstrap**. Workstation dapat memakai **postgresql+pg8000://** dengan validasi sertifikat TLS bila driver native psycopg diblokir. Untuk URL yang mewajibkan channel binding, gunakan psycopg.
+3. **app.py** menjadi entry point FastAPI. **vercel.json** membangun frontend dari root. FastAPI menyajikan **frontend/dist** dan REST API dari origin yang sama. Atur variabel database pada pengaturan Vercel. Runtime cloud menggunakan koneksi **NullPool** dengan endpoint pooled. Bootstrap akun dan migrasi dilakukan dari workstation atau proses CI terotorisasi.
+4. Impor file internal ke server jarak jauh membutuhkan persetujuan transfer. Bila disetujui, aktifkan **ONWRD_ALLOW_REMOTE_IMPORT** untuk proses impor workstation. Workbook, database lokal, rahasia, dan artefak build diabaikan Git.
+
+Vercel Hobby dibatasi untuk penggunaan pribadi atau nonkomersial. Penggunaan operasional perusahaan membutuhkan validasi kelayakan paket dan persetujuan pengelolaan data internal. Konfigurasi deployment disertakan. Deploy, push, dan transfer data aktual belum dilakukan.
+
+- [Vercel Terms of Service](https://vercel.com/legal/terms)
+- [FastAPI on Vercel](https://vercel.com/docs/frameworks/backend/fastapi)
+- [FastAPI frontends and static files](https://vercel.com/changelog/fastapi-frontends-and-static-files-served-from-the-cdn)
+- [Neon connection strings](https://neon.com/docs/connect/connect-from-any-app)
+- [Neon plans](https://neon.com/docs/introduction/plans)

@@ -1,0 +1,323 @@
+from datetime import timedelta
+
+from sqlalchemy import func, or_, select, update
+
+from .common import fail, local_today, new_id, one
+from .schema import (
+    activity, application, assignment, availability, calendar, certificate, competency, document, document_master,
+    employee, issue, order, product, service, service_requirement, stage, workflow, workflow_step,
+    workload_plan,
+)
+
+
+def ordered_dates(row, first, last, label):
+    if row.get(first) and row.get(last) and row[last] < row[first]:
+        fail(f"Urutan tanggal {label} tidak valid.")
+
+
+def same_order(conn, row, field, table):
+    if row.get(field) and one(conn, table, row[field])["order_id"] != row["order_id"]:
+        fail("Record terkait harus berasal dari order yang sama.")
+
+
+def add_workdays(conn, start, amount):
+    if amount == 0:
+        return start
+    days = conn.execute(
+        select(calendar.c.day, calendar.c.is_workday).where(
+            calendar.c.day > start, calendar.c.archived.is_(False),
+        ).order_by(calendar.c.day).limit(740)
+    ).all()
+    previous = start
+    for day, enabled in days:
+        if day != previous + timedelta(days=1):
+            break
+        previous = day
+        if enabled:
+            amount -= 1
+        if amount == 0:
+            return day
+    return None
+
+
+def workday_age(conn, start, end, days=None):
+    if end <= start:
+        return 0
+    if days is None:
+        days = dict(conn.execute(
+            select(calendar.c.day, calendar.c.is_workday).where(
+                calendar.c.day > start, calendar.c.day <= end, calendar.c.archived.is_(False),
+            ),
+        ).all())
+    values = [days[day] for day in days if start < day <= end]
+    return sum(values) if len(values) == (end - start).days else None
+
+
+def require_draft_workflow(conn, workflow_id):
+    ver = one(conn, workflow, workflow_id, lock=True)
+    if ver["status"] != "draf":
+        fail("Versi yang telah dipublikasikan bersifat tetap. Salin menjadi draf baru.", 409)
+    return ver
+
+
+def validate_ops(conn, table, r, old):
+    if table is order:
+        current_service = one(conn, service, r["service_id"], lock=True)
+        if r["portfolio_id"] != current_service["portfolio_id"]:
+            fail("Layanan harus termasuk dalam portofolio order.")
+        if old and any(r[k] != old[k] for k in ("erp_no", "service_id", "portfolio_id")):
+            fail("Nomor ERP, layanan, dan portofolio melekat pada histori order.", 409)
+        ordered_dates(r, "received_on", "target_on", "order")
+        if r["status"] == "selesai":
+            if not old:
+                fail("Buat order sebelum menandainya selesai.")
+            pending = conn.scalar(select(func.count()).select_from(stage).where(
+                stage.c.order_id == old["id"], stage.c.status != "selesai",
+            ))
+            if pending:
+                fail("Selesaikan semua tahap workflow terlebih dahulu.", 409)
+    elif table is application:
+        parent = one(conn, order, r["order_id"])
+        if not one(conn, service, parent["service_id"])["requires_application"]:
+            fail("Layanan order belum dikonfigurasi untuk SIINas.")
+        ordered_dates(r, "received_on", "uploaded_on", "SIINas")
+        ordered_dates(r, "received_on", "target_on", "target SIINas")
+    elif table is product:
+        one(conn, order, r["order_id"], lock=True)
+        same_order(conn, r, "application_id", application)
+        match = select(product.c.id).where(
+            product.c.archived.is_(False), product.c.order_id == r["order_id"],
+            func.lower(product.c.name) == r["name"].lower(),
+            func.lower(func.coalesce(product.c.brand, "")) == (r.get("brand") or "").lower(),
+            func.lower(func.coalesce(product.c.model, "")) == (r.get("model") or "").lower(),
+            func.lower(func.coalesce(product.c.location, "")) == (r.get("location") or "").lower(),
+        )
+        if old:
+            match = match.where(product.c.id != old["id"])
+            if (old["order_id"], old["application_id"]) != (r["order_id"], r.get("application_id")) and conn.scalar(
+                select(func.count()).select_from(document).where(document.c.product_id == old["id"])
+            ):
+                fail("Lingkup produk sudah digunakan oleh checklist.", 409)
+        if conn.scalar(match) is not None:
+            fail("Produk dengan lingkup yang sama sudah terdaftar pada order ini.", 409)
+    elif table is stage:
+        if old["status"] == "selesai":
+            fail("Buka kembali tahap sebelum mengubah data.", 409)
+        ordered_dates(r, "started_on", "completed_on", "tahap")
+    elif table is document:
+        same_order(conn, r, "product_id", product)
+        ordered_dates(r, "requested_on", "received_on", "penerimaan dokumen")
+        ordered_dates(r, "requested_on", "due_on", "deadline dokumen")
+        if old and old["template_id"] and any(r[k] != old[k] for k in ("order_id", "product_id", "name", "required")):
+            fail("Lingkup dan jenis checklist berasal dari versi workflow.", 409)
+        if old and old["status"] == "disetujui":
+            fail("Unggah versi baru untuk merevisi dokumen yang telah disetujui.", 409)
+    elif table is issue:
+        same_order(conn, r, "stage_id", stage)
+        ordered_dates(r, "opened_on", "due_on", "kendala")
+    elif table in (certificate, competency):
+        ordered_dates(r, "issued_on", "expires_on", "masa berlaku")
+    elif table is workflow:
+        if old:
+            require_draft_workflow(conn, old["id"])
+            if r["service_id"] != old["service_id"]:
+                fail("Layanan pada versi workflow bersifat tetap.")
+        if r["revision"] < 1:
+            fail("Nomor versi minimal 1.")
+    elif table in (workflow_step, document_master):
+        require_draft_workflow(conn, r["workflow_id"])
+        if old and old["workflow_id"] != r["workflow_id"]:
+            fail("Tahap atau template harus tetap pada versi workflow asal.")
+        if table is workflow_step:
+            if r["sequence"] < 1 or (r.get("sla_days") is not None and not 0 <= r["sla_days"] <= 365):
+                fail("Gunakan urutan positif dan SLA 0–365 hari kerja.")
+            if r["sla_verified"] and r.get("sla_days") is None:
+                fail("Isi jumlah hari kerja sebelum menandai SLA terverifikasi.")
+            if r.get("predecessor_id"):
+                prev = one(conn, workflow_step, r["predecessor_id"])
+                if prev["workflow_id"] != r["workflow_id"] or prev["sequence"] >= r["sequence"]:
+                    fail("Pendahulu harus berada sebelumnya pada versi workflow yang sama.")
+    elif table is assignment:
+        ordered_dates(r, "start_on", "end_on", "penugasan")
+        same_order(conn, r, "product_id", product)
+        if old and old["status"] != "draf":
+            fail("Penugasan yang sudah disetujui bersifat tetap. Akhiri penugasan untuk menggantinya.", 409)
+    elif table in (workload_plan, activity):
+        linked = one(conn, assignment, r["assignment_id"])
+        if linked["status"] not in {"disetujui", "berakhir"}:
+            fail("Penugasan harus disetujui sebelum mengisi jam kerja.", 409)
+        if not linked["start_on"] <= r["work_day"] <= linked["end_on"]:
+            fail("Tanggal kerja di luar periode penugasan.")
+        if table is activity and old and old["status"] == "disetujui":
+            fail("Aktivitas yang disetujui bersifat tetap. Gunakan aksi Kembalikan.", 409)
+
+
+def generate_documents(conn, order_id, workflow_id, scope, product_id=None):
+    if not workflow_id:
+        return
+    templates = conn.execute(select(document_master).where(
+        document_master.c.workflow_id == workflow_id, document_master.c.scope == scope,
+        document_master.c.archived.is_(False),
+    )).mappings()
+    rows = [{
+        "order_id": order_id, "product_id": product_id, "template_id": t["id"],
+        "name": t["name"], "required": t["required"],
+    } for t in templates]
+    if rows:
+        conn.execute(document.insert(), rows)
+
+
+def order_setup(conn, values):
+    wid = conn.scalar(select(workflow.c.id).where(
+        workflow.c.service_id == values["service_id"], workflow.c.status == "aktif",
+        workflow.c.archived.is_(False),
+    ))
+    return dict(values, workflow_id=wid)
+
+
+def generate_stages(conn, row_id, values):
+    if not values["workflow_id"]:
+        return
+    rows = conn.execute(select(workflow_step).where(
+        workflow_step.c.workflow_id == values["workflow_id"], workflow_step.c.archived.is_(False),
+    ).order_by(workflow_step.c.sequence)).mappings()
+    stages = [{
+        "order_id": row_id, "step_id": r["id"], "name": r["name"],
+        "sequence": r["sequence"], "pic_id": values.get("pic_id"),
+    } for r in rows]
+    if stages:
+        conn.execute(stage.insert(), stages)
+    generate_documents(conn, row_id, values["workflow_id"], "order")
+
+
+def publish(conn, row):
+    one(conn, service, row["service_id"], lock=True)
+    row = require_draft_workflow(conn, row["id"])
+    steps = conn.execute(select(workflow_step).where(
+        workflow_step.c.workflow_id == row["id"], workflow_step.c.archived.is_(False),
+    )).mappings().all()
+    if not steps:
+        fail("Isi setidaknya satu tahap sebelum mempublikasikan workflow.")
+    sequences = {step["id"]: step["sequence"] for step in steps}
+    for step in steps:
+        before = step["predecessor_id"]
+        if before and sequences.get(before, float("inf")) >= step["sequence"]:
+            fail("Periksa urutan dan pendahulu pada seluruh tahap.")
+    conn.execute(update(workflow).where(
+        workflow.c.service_id == row["service_id"], workflow.c.status == "aktif",
+    ).values(status="digantikan", version=workflow.c.version + 1))
+    return {"status": "aktif"}
+
+
+def clone_workflow(conn, row):
+    one(conn, service, row["service_id"], lock=True)
+    revision = conn.scalar(select(func.max(workflow.c.revision)).where(
+        workflow.c.service_id == row["service_id"],
+    )) + 1
+    target = new_id(conn, workflow, {
+        "service_id": row["service_id"], "revision": revision, "name": row["name"], "source_notes": row["source_notes"],
+    })
+    step_ids = {}
+    for step in conn.execute(select(workflow_step).where(
+        workflow_step.c.workflow_id == row["id"], workflow_step.c.archived.is_(False),
+    ).order_by(workflow_step.c.sequence)).mappings().all():
+        step_ids[step["id"]] = new_id(conn, workflow_step, {
+            "workflow_id": target, "sequence": step["sequence"], "name": step["name"],
+            "predecessor_id": step_ids.get(step["predecessor_id"]), "sla_days": step["sla_days"],
+            "sla_verified": step["sla_verified"], "annotation": step["annotation"],
+        })
+    for t in conn.execute(select(document_master).where(
+        document_master.c.workflow_id == row["id"], document_master.c.archived.is_(False),
+    )).mappings().all():
+        new_id(conn, document_master, {
+            "workflow_id": target, "name": t["name"], "scope": t["scope"], "required": t["required"],
+        })
+    return target
+
+
+def stage_action(conn, row, action):
+    parent = one(conn, order, row["order_id"], lock=True)
+    step = one(conn, workflow_step, row["step_id"], include_archived=True)
+    today = local_today()
+    if action == "reopen":
+        if row["status"] != "selesai":
+            fail("Hanya tahap selesai yang dapat dibuka kembali.", 409)
+        started_next = conn.scalar(select(func.count()).select_from(stage.join(workflow_step)).where(
+            stage.c.order_id == row["order_id"], workflow_step.c.predecessor_id == step["id"],
+            stage.c.status != "menunggu",
+        ))
+        if started_next:
+            fail("Buka kembali tahap penerus yang sudah dimulai terlebih dahulu.", 409)
+        if parent["status"] == "selesai":
+            conn.execute(order.update().where(order.c.id == parent["id"]).values(
+                status="berjalan", version=order.c.version + 1,
+            ))
+        return {"status": "berjalan", "completed_on": None}
+    if parent["status"] in {"batal", "selesai"}:
+        fail("Order tidak terbuka untuk perubahan tahap.", 409)
+    pred = step["predecessor_id"]
+    if pred and conn.scalar(select(stage.c.status).where(
+        stage.c.order_id == row["order_id"], stage.c.step_id == pred,
+    )) != "selesai":
+        fail("Tahap pendahulu belum selesai.", 409)
+    if action == "start" and row["status"] == "menunggu":
+        started = row["started_on"] or today
+        target = row["target_on"]
+        if target is None and step["sla_verified"] and step["sla_days"] is not None:
+            target = add_workdays(conn, started, step["sla_days"])
+        if parent["status"] == "baru":
+            conn.execute(order.update().where(order.c.id == parent["id"]).values(
+                status="berjalan", version=order.c.version + 1,
+            ))
+        return {"status": "berjalan", "started_on": started, "target_on": target}
+    if action == "complete" and row["status"] == "berjalan":
+        completed = row["completed_on"] or today
+        if completed < row["started_on"]:
+            fail("Tanggal selesai mendahului tanggal mulai.")
+        return {"status": "selesai", "completed_on": completed}
+    fail("Aksi tidak dapat diterapkan pada status tahap saat ini.", 409)
+
+
+def assignment_check(conn, row, lock=False):
+    person = one(conn, employee, row["employee_id"], lock=lock)
+    linked = one(conn, order, row["order_id"])
+    requirements = conn.execute(select(service_requirement.c.name).where(
+        service_requirement.c.service_id == linked["service_id"], service_requirement.c.archived.is_(False),
+        or_(service_requirement.c.assignment_role.is_(None), service_requirement.c.assignment_role == row["assignment_role"]),
+    )).scalars().all()
+    valid = set(conn.execute(select(competency.c.name).where(
+        competency.c.employee_id == person["id"], competency.c.archived.is_(False),
+        competency.c.issued_on <= row["start_on"], competency.c.expires_on >= row["end_on"],
+        competency.c.certificate_no.is_not(None),
+    )).scalars())
+    missing = [name for name in requirements if name.casefold() not in {v.casefold() for v in valid}]
+    overlap = conn.execute(select(assignment.c.id, assignment.c.letter_no, assignment.c.start_on, assignment.c.end_on).where(
+        assignment.c.employee_id == person["id"], assignment.c.id != row["id"], assignment.c.archived.is_(False),
+        assignment.c.status == "disetujui", assignment.c.start_on <= row["end_on"],
+        assignment.c.end_on >= row["start_on"],
+    ).limit(100)).mappings().all()
+    start, end = row["start_on"], row["end_on"]
+    calendar_rows = conn.execute(select(calendar.c.day, calendar.c.is_workday).where(
+        calendar.c.archived.is_(False), calendar.c.day.between(start, end),
+    )).all()
+    capacity = None
+    if person["daily_hours"] is not None and len(calendar_rows) == (end - start).days + 1:
+        lost = dict(conn.execute(select(availability.c.day, func.sum(availability.c.unavailable_hours)).where(
+            availability.c.employee_id == person["id"], availability.c.archived.is_(False),
+            availability.c.day.between(start, end),
+        ).group_by(availability.c.day)).all())
+        capacity = sum(max(0, person["daily_hours"] - lost.get(day, 0))
+                       for day, workday in calendar_rows if workday)
+    existing_plans = conn.scalar(select(func.sum(workload_plan.c.hours)).select_from(
+        workload_plan.join(assignment)
+    ).where(
+        assignment.c.employee_id == person["id"], assignment.c.archived.is_(False),
+        assignment.c.status.in_(("disetujui", "berakhir")), assignment.c.id != row["id"],
+        workload_plan.c.work_day.between(start, end), workload_plan.c.archived.is_(False),
+    ))
+    remaining = capacity - (existing_plans or 0) if capacity is not None else None
+    return {
+        "missing": missing, "conflicts": [dict(r) for r in overlap], "daily_hours": person["daily_hours"],
+        "remaining": remaining, "over_capacity": remaining is not None and row["estimated_hours"] is not None
+        and row["estimated_hours"] > remaining,
+    }

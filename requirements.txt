@@ -1,0 +1,11 @@
+fastapi==0.165.0
+uvicorn==0.55.0
+SQLAlchemy==2.0.58
+alembic==1.20.1
+psycopg[binary]==3.3.9
+argon2-cffi==25.1.0
+openpyxl==3.1.5
+python-dotenv==1.2.4
+python-multipart==0.0.34
+tzdata==2026.6
+pg8000==1.31.6
