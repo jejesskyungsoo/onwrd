@@ -28,7 +28,7 @@ $apiProcess = $null
 $stopFile = $null
 try {
     if ($Demo) { $env:ONWRD_DATASET = 'demo' }
-    $hasDatabase = Invoke-Python -c 'import os; from onwrd.config import settings; s=settings(); print(bool(os.getenv("DEMO_DATABASE_URL" if s.demo else "DATABASE_URL")))'
+    $hasDatabase = Invoke-Python -c 'import os, sys; from onwrd.config import settings; print(bool(os.getenv(sys.argv[1 if settings().demo else 2])))' DEMO_DATABASE_URL DATABASE_URL
     if ($hasDatabase -eq 'False' -and -not $Sqlite) {
         $localDir = Join-Path $PSScriptRoot '.local'
         [void][IO.Directory]::CreateDirectory($localDir)

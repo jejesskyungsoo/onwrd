@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from . import actions, analytics, auth, excel_api, records, schema as s
 from .common import as_json, one
-from .config import ROOT
+from .config import ROOT, flag
 from .db import connection
 
 logger = logging.getLogger("onwrd")
@@ -95,5 +95,5 @@ for route in (auth.router, records.router, actions.router, analytics.router, exc
     api.include_router(route)
 app.include_router(api)
 dist = ROOT / "frontend" / "dist"
-if dist.is_dir():
-    app.frontend("/", directory=dist)
+if dist.is_dir() or flag("VERCEL"):
+    app.frontend("/", directory=dist, fallback=None, check_dir=False)
