@@ -3,16 +3,17 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy import String, and_, cast, case, exists, func, literal_column, or_, select
 
 from . import schema as s
 from .auth import current_user
+from .biu import biu_portfolio_ids, ledger_included
 from .common import as_json, fail, local_today, log, new_id, one, required_text
 from .db import connection, transaction
 from .finance import invoice_amounts
 from .operations import workday_age
-from .records import resource_for
+from .records import criteria, resource_for
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 FINANCIAL = {"admin", "manager", "finance"}
@@ -29,19 +30,21 @@ class Scope:
     customer_id: int | None
     status: str | None
     unit: str | None
+    biu_only: bool = False
 
 
 def scope(from_date: date | None = Query(None, alias="from"), to_date: date | None = Query(None, alias="to"),
           portfolio: str | None = None, pic_id: int | None = Query(None, ge=1),
           customer_id: int | None = Query(None, ge=1), status: str | None = None,
-          unit: str | None = Query(DEFAULT_UNIT, max_length=120)):
+          unit: str | None = Query(DEFAULT_UNIT, max_length=120), biu_only: bool = False):
     if from_date and to_date and from_date > to_date:
         fail("Awal periode melebihi akhir periode.")
     if portfolio and portfolio not in PORTFOLIO_CHOICES:
         fail("Kode portofolio tidak tersedia.")
     if status and status not in {"baru", "berjalan", "selesai", "batal"}:
         fail("Status order tidak tersedia.")
-    return Scope(from_date, to_date, portfolio, pic_id, customer_id, status, None if unit == "semua" else unit)
+    return Scope(from_date, to_date, portfolio, pic_id, customer_id, status,
+                 None if unit == "semua" else unit, biu_only)
 
 
 def dates(column, sc):
@@ -67,7 +70,7 @@ def order_terms(sc, use_date=True):
             None, None, None, None, None,
         )
         terms.append(or_(
-            and_(*dates(t.received_on, sc)),
+            and_(*dates(func.coalesce(t.received_on, t.source_seen_on), sc)),
             and_(t.received_on.is_(None), exists(select(w.id).where(w.order_id == t.id, *dates(w.month, baseline_scope)))),
         ))
     return terms
@@ -114,10 +117,11 @@ def ledger_selection(sc):
         terms.append(l.customer_id == sc.customer_id)
     if sc.portfolio:
         terms.append(m.portfolio_id.in_(port_ids(sc)))
+    elif sc.biu_only:
+        terms.append(m.portfolio_id.in_(biu_portfolio_ids()))
     if sc.pic_id or sc.status:
         terms.append(l.order_no.in_(select(s.order.c.erp_no).where(*order_terms(sc, False))))
-    include = or_(r.decision == "masukkan", and_(r.decision.is_(None), l.duplicate_candidate.is_(False)))
-    return joined, terms, include
+    return joined, terms, ledger_included(l, r)
 
 
 def historical(conn, sc):
@@ -155,6 +159,17 @@ def target_complete(sc, targets, series_keys, count):
     if not sc.start or not sc.end or sc.start.day != 1 or sc.end.day != monthrange(sc.end.year, sc.end.month)[1]:
         return False
     return bool(series_keys) and len(targets) == len(series_keys) and count == len(series_keys) * (1 if sc.portfolio else 5)
+
+
+def annual_target(conn, sc):
+    if (operational_scope(sc) or not sc.start or not sc.end
+            or sc.start != date(sc.end.year, 1, 1) or sc.end != date(sc.start.year, 12, 31)):
+        return None
+    t = s.annual_target.c
+    return conn.execute(select(func.count(), func.sum(t.amount)).where(
+        t.archived.is_(False), t.year == sc.start.year,
+        *([t.portfolio_id.in_(port_ids(sc))] if sc.portfolio else []),
+    )).one()
 
 
 def earlier(value):
@@ -196,6 +211,12 @@ def financial(conn, sc, basis="official"):
     keys = month_keys(sc.start, sc.end)
     complete = target_complete(sc, targets, keys, target_count)
     target_sum = sum(targets.values()) if targets else None
+    target_basis = "bulanan"
+    annual = annual_target(conn, sc)
+    if annual and annual[0]:
+        target_sum = annual[1]
+        target_basis = "tahunan"
+        complete = annual[0] == (1 if sc.portfolio else len(s.PORTFOLIOS))
     comparable = actual_sum is not None and complete and target_sum is not None
     previous = None
     if sc.start and sc.end and basis == "official" and sc.start.year > 1:
@@ -206,7 +227,8 @@ def financial(conn, sc, basis="official"):
         ))
     return {
         "basis": basis, "actual": actual_sum, "forecast": sum(forecasts.values()) if forecasts else None,
-        "target": target_sum, "target_complete": complete,
+        "target": target_sum, "target_complete": complete, "target_basis": target_basis,
+        "actual_month_count": len(actual_by_month),
         "gap": actual_sum - target_sum if comparable else None,
         "achievement": actual_sum / target_sum * 100 if comparable and target_sum else None,
         "growth": (actual_sum - previous) / abs(previous) * 100 if actual_sum is not None and previous else None,
@@ -278,6 +300,38 @@ def operations(conn, sc, include_priorities=True):
     }
 
 
+def source_fte_terms(sc, person=None):
+    f = s.fte_observation.c
+    if sc.portfolio and sc.portfolio != "PIK":
+        return [f.id < 0]
+    terms = [f.month >= sc.start.replace(day=1)] if sc.start else []
+    if sc.end:
+        terms.append(f.month <= sc.end.replace(day=1))
+    if person or sc.pic_id:
+        terms.append(f.employee_id == (person or sc.pic_id))
+    if sc.customer_id or sc.status:
+        link = s.fte_order_link.c
+        terms.append(exists(select(link.order_id).where(
+            link.observation_id == f.id, link.order_id.in_(order_ids(sc, False)),
+        )))
+    return terms
+
+
+@router.get("/source-fte")
+def source_fte(request: Request, sc: Scope = Depends(scope), person: int | None = Query(None, ge=1),
+               conn=Depends(connection), user=Depends(current_user)):
+    resource = resource_for("fte_observations", user)
+    filters = {key: value for key, value in request.query_params.items() if key not in {"from", "to"}}
+    f = s.fte_observation.c
+    groups = conn.execute(select(
+        f.month, f.basis, func.count().label("rows"), func.count(f.fte).label("fte_rows"),
+        func.sum(f.person_days).label("person_days"), func.sum(f.hours).label("hours"), func.sum(f.fte).label("fte"),
+    ).where(*source_fte_terms(sc, person), *criteria(resource, filters)).group_by(f.month, f.basis).order_by(
+        f.month.desc().nulls_last(), f.basis,
+    )).mappings().all()
+    return as_json([dict(group) for group in groups])
+
+
 def workload_summary(conn, sc):
     plan, act, assign, emp = s.workload_plan.c, s.activity.c, s.assignment.c, s.employee.c
     selection = [
@@ -296,6 +350,10 @@ def workload_summary(conn, sc):
         w.order_id.in_(order_ids(sc, False)),
         *([w.month >= sc.start.replace(day=1)] if sc.start else []),
         *([w.month <= sc.end.replace(day=1)] if sc.end else []),
+    ))
+    f = s.fte_observation.c
+    result["fte_estimated_hours"] = conn.scalar(select(func.sum(f.hours)).where(
+        f.basis == "estimasi", *source_fte_terms(sc),
     ))
     return result
 

@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from sqlalchemy import func, or_, select, update
 
+from .biu import standard_workflow
 from .common import fail, local_today, new_id, one
 from .schema import (
     activity, application, assignment, availability, calendar, certificate, competency, document, document_master,
@@ -72,7 +73,8 @@ def validate_ops(conn, table, r, old):
             if not old:
                 fail("Buat order sebelum menandainya selesai.")
             pending = conn.scalar(select(func.count()).select_from(stage).where(
-                stage.c.order_id == old["id"], stage.c.status != "selesai",
+                stage.c.order_id == old["id"], stage.c.status.not_in(("selesai", "dilewati")),
+                or_(stage.c.optional.is_(False), stage.c.status == "berjalan"),
             ))
             if pending:
                 fail("Selesaikan semua tahap workflow terlebih dahulu.", 409)
@@ -101,7 +103,7 @@ def validate_ops(conn, table, r, old):
         if conn.scalar(match) is not None:
             fail("Produk dengan lingkup yang sama sudah terdaftar pada order ini.", 409)
     elif table is stage:
-        if old["status"] == "selesai":
+        if old["status"] in {"selesai", "dilewati"}:
             fail("Buka kembali tahap sebelum mengubah data.", 409)
         ordered_dates(r, "started_on", "completed_on", "tahap")
     elif table is document:
@@ -168,26 +170,27 @@ def generate_documents(conn, order_id, workflow_id, scope, product_id=None):
 
 
 def order_setup(conn, values):
-    wid = conn.scalar(select(workflow.c.id).where(
-        workflow.c.service_id == values["service_id"], workflow.c.status == "aktif",
-        workflow.c.archived.is_(False),
-    ))
-    return dict(values, workflow_id=wid)
+    return dict(values, workflow_id=standard_workflow(conn, values["service_id"]))
 
 
 def generate_stages(conn, row_id, values):
     if not values["workflow_id"]:
         return
+    already = set(conn.scalars(select(stage.c.step_id).where(stage.c.order_id == row_id)).all())
     rows = conn.execute(select(workflow_step).where(
         workflow_step.c.workflow_id == values["workflow_id"], workflow_step.c.archived.is_(False),
     ).order_by(workflow_step.c.sequence)).mappings()
     stages = [{
         "order_id": row_id, "step_id": r["id"], "name": r["name"],
-        "sequence": r["sequence"], "pic_id": values.get("pic_id"),
-    } for r in rows]
+        "sequence": r["sequence"], "pic_id": values.get("pic_id"), "optional": r["optional"],
+        "status": "selesai" if r["milestone"] == "open_order" else "menunggu",
+        "completed_on": values.get("received_on") if r["milestone"] == "open_order" else None,
+        "evidence": "Nomor order tercatat" if r["milestone"] == "open_order" else None,
+    } for r in rows if r["id"] not in already]
     if stages:
         conn.execute(stage.insert(), stages)
-    generate_documents(conn, row_id, values["workflow_id"], "order")
+    if not already:
+        generate_documents(conn, row_id, values["workflow_id"], "order")
 
 
 def publish(conn, row):
@@ -225,6 +228,7 @@ def clone_workflow(conn, row):
             "workflow_id": target, "sequence": step["sequence"], "name": step["name"],
             "predecessor_id": step_ids.get(step["predecessor_id"]), "sla_days": step["sla_days"],
             "sla_verified": step["sla_verified"], "annotation": step["annotation"],
+            "optional": step["optional"], "milestone": step["milestone"],
         })
     for t in conn.execute(select(document_master).where(
         document_master.c.workflow_id == row["id"], document_master.c.archived.is_(False),
@@ -240,8 +244,8 @@ def stage_action(conn, row, action):
     step = one(conn, workflow_step, row["step_id"], include_archived=True)
     today = local_today()
     if action == "reopen":
-        if row["status"] != "selesai":
-            fail("Hanya tahap selesai yang dapat dibuka kembali.", 409)
+        if row["status"] not in {"selesai", "dilewati"}:
+            fail("Hanya tahap selesai atau dilewati yang dapat dibuka kembali.", 409)
         started_next = conn.scalar(select(func.count()).select_from(stage.join(workflow_step)).where(
             stage.c.order_id == row["order_id"], workflow_step.c.predecessor_id == step["id"],
             stage.c.status != "menunggu",
@@ -252,14 +256,24 @@ def stage_action(conn, row, action):
             conn.execute(order.update().where(order.c.id == parent["id"]).values(
                 status="berjalan", version=order.c.version + 1,
             ))
-        return {"status": "berjalan", "completed_on": None}
+        return {"status": "menunggu" if row["status"] == "dilewati" else "berjalan",
+                "completed_on": None}
     if parent["status"] in {"batal", "selesai"}:
         fail("Order tidak terbuka untuk perubahan tahap.", 409)
     pred = step["predecessor_id"]
-    if pred and conn.scalar(select(stage.c.status).where(
-        stage.c.order_id == row["order_id"], stage.c.step_id == pred,
-    )) != "selesai":
-        fail("Tahap pendahulu belum selesai.", 409)
+    while pred:
+        previous = conn.execute(select(
+            stage.c.status, workflow_step.c.optional, workflow_step.c.predecessor_id,
+        ).select_from(stage.join(workflow_step)).where(
+            stage.c.order_id == row["order_id"], stage.c.step_id == pred,
+        )).one_or_none()
+        if previous and previous.status in {"selesai", "dilewati"}:
+            break
+        if not previous or not previous.optional or previous.status != "menunggu":
+            fail("Tahap pendahulu belum selesai.", 409)
+        pred = previous.predecessor_id
+    if action == "skip" and step["optional"] and row["status"] in {"menunggu", "berjalan"}:
+        return {"status": "dilewati", "completed_on": None}
     if action == "start" and row["status"] == "menunggu":
         started = row["started_on"] or today
         target = row["target_on"]
@@ -272,8 +286,19 @@ def stage_action(conn, row, action):
         return {"status": "berjalan", "started_on": started, "target_on": target}
     if action == "complete" and row["status"] == "berjalan":
         completed = row["completed_on"] or today
-        if completed < row["started_on"]:
+        if row["started_on"] and completed < row["started_on"]:
             fail("Tanggal selesai mendahului tanggal mulai.")
+        if step["milestone"] == "close_order":
+            remaining = conn.scalar(select(func.count()).select_from(stage).where(
+                stage.c.order_id == parent["id"], stage.c.id != row["id"],
+                stage.c.status.not_in(("selesai", "dilewati")),
+                or_(stage.c.optional.is_(False), stage.c.status == "berjalan"),
+            ))
+            if remaining:
+                fail("Selesaikan tahap wajib sebelum menutup order.", 409)
+            conn.execute(order.update().where(order.c.id == parent["id"]).values(
+                status="selesai", version=order.c.version + 1,
+            ))
         return {"status": "selesai", "completed_on": completed}
     fail("Aksi tidak dapat diterapkan pada status tahap saat ini.", 409)
 

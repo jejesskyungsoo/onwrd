@@ -3,13 +3,14 @@ import json
 import re
 import zipfile
 from collections import Counter, defaultdict
+from csv import QUOTE_NOTNULL, writer
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from io import BytesIO
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 
 from openpyxl import load_workbook
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import schema as s
 from .common import as_json, fail, log, new_id
@@ -110,10 +111,70 @@ def revenue_rows(book):
             raise ValueError(f"{sheet.title}, baris {index}: {error}") from error
 
 
-def ingest_revenue(conn, book, import_id):
-    customers = dict(conn.execute(select(s.customer.c.identity_key, s.customer.c.id).where(
-        s.customer.c.identity_key.is_not(None)
-    )).all())
+def customer_index(conn):
+    identity = {}
+    by_name = defaultdict(set)
+    for ident, name, key in conn.execute(select(s.customer.c.id, s.customer.c.name, s.customer.c.identity_key)):
+        by_name[digest_json(normalized(name))].add(ident)
+        if key:
+            identity[key] = ident
+    ambiguous = {key for key, matches in by_name.items() if len(matches) > 1 and key not in identity}
+    for key, matches in by_name.items():
+        if len(matches) == 1:
+            identity.setdefault(key, next(iter(matches)))
+    return identity, ambiguous
+
+
+def load_customers(conn, customers, ambiguous, source_names):
+    missing = {}
+    for name in source_names:
+        key = digest_json(normalized(name))
+        if key in ambiguous:
+            raise ValueError("Nama pelanggan sumber cocok dengan beberapa record existing. Rekonsiliasi ID diperlukan.")
+        if key not in customers:
+            missing.setdefault(key, name)
+    if missing:
+        rows = [{"identity_key": key, "name": name} for key, name in missing.items()]
+        returned = conn.execute(s.customer.insert().returning(s.customer.c.identity_key, s.customer.c.id), rows)
+        customers.update(dict(returned.all()))
+
+
+def copy_revenue(conn, rows):
+    managed = ("created_at", "updated_at", "version")
+    source_columns = tuple(c.name for c in s.ledger.columns if c.name not in ("id", *managed))
+    quote = conn.dialect.identifier_preparer.quote
+    columns = ", ".join(map(quote, source_columns + managed))
+    sql = f"COPY {quote(s.ledger.name)} ({columns}) FROM STDIN WITH (FORMAT CSV, ENCODING 'UTF8')"
+    instant = s.utcnow()
+    with BytesIO() as raw, TextIOWrapper(raw, encoding="utf-8", newline="") as text:
+        csv = writer(text, quoting=QUOTE_NOTNULL)
+        for row in rows:
+            csv.writerow((*[row[column] for column in source_columns], instant, instant, 1))
+        text.flush()
+        raw.seek(0)
+        cursor = conn.connection.driver_connection.cursor()
+        try:
+            cursor.execute(sql, stream=raw)
+            if cursor.rowcount != len(rows):
+                raise ValueError("Jumlah baris COPY ledger berbeda dari jumlah baris yang dikirim.")
+        finally:
+            cursor.close()
+
+
+def flush_revenue(conn, customers, ambiguous, pending, use_copy):
+    load_customers(conn, customers, ambiguous, [row["customer_name"] for row in pending])
+    for row in pending:
+        row["customer_id"] = customers[digest_json(normalized(row.pop("customer_name")))]
+    if use_copy:
+        copy_revenue(conn, pending)
+    else:
+        conn.execute(s.ledger.insert().returning(s.ledger.c.id), pending).close()
+    pending.clear()
+
+
+def ingest_revenue(conn, book, import_id, *, use_copy=False):
+    customers, ambiguous = customer_index(conn)
+    source_customers = set()
     occurrences = Counter()
     raw_sums = defaultdict(Decimal)
     kept_sums = defaultdict(Decimal)
@@ -121,14 +182,13 @@ def ingest_revenue(conn, book, import_id):
     unlinked = 0
     negative = 0
     pending = []
+    batch_size = 20_000 if use_copy else BATCH
     for index, row in revenue_rows(book):
         fingerprint = digest_json(row)
         occurrences[fingerprint] += 1
         n = occurrences[fingerprint]
         name = row.pop("customer")
-        key = digest_json(normalized(name))
-        if key not in customers:
-            customers[key] = new_id(conn, s.customer, {"name": name, "identity_key": key})
+        source_customers.add(digest_json(normalized(name)))
         duplicate = n > 1
         curr = row["currency"]
         raw_sums[curr] += row["amount"]
@@ -138,28 +198,35 @@ def ingest_revenue(conn, book, import_id):
         unlinked += not bool(row["order_no"])
         fx[curr] += 1
         pending.append(dict(
-            row, source_key=f"{fingerprint}:{n}", source_row=index, customer_id=customers[key],
+            row, source_key=f"{fingerprint}:{n}", source_row=index, customer_name=name,
             import_id=import_id, duplicate_candidate=duplicate,
         ))
-        if len(pending) == BATCH:
-            conn.execute(s.ledger.insert(), pending)
-            pending.clear()
+        if len(pending) == batch_size:
+            flush_revenue(conn, customers, ambiguous, pending, use_copy)
     if pending:
-        conn.execute(s.ledger.insert(), pending)
+        flush_revenue(conn, customers, ambiguous, pending, use_copy)
     return {
         "rows": sum(fx.values()), "currency_counts": dict(fx), "negative_rows": negative,
         "missing_order_number": unlinked, "duplicate_groups": sum(v > 1 for v in occurrences.values()),
         "review_candidates": sum(v - 1 for v in occurrences.values()), "raw_signed_totals": dict(raw_sums),
-        "retained_signed_totals": dict(kept_sums), "customers_normalized": len(customers),
+        "retained_signed_totals": dict(kept_sums), "customers_normalized": len(source_customers),
+    }
+
+
+def reference_values(dataset, sheet, index, label, data):
+    return {
+        "source_key": digest_json([dataset, sheet, index]), "dataset": dataset,
+        "sheet": sheet, "row_no": index, "label": label, "source_data": as_json(data),
     }
 
 
 def reference(conn, dataset, sheet, index, label, data):
-    key = digest_json([dataset, sheet, index])
-    new_id(conn, s.source_reference, {
-        "source_key": key, "dataset": dataset, "sheet": sheet, "row_no": index,
-        "label": label, "source_data": as_json(data),
-    })
+    new_id(conn, s.source_reference, reference_values(dataset, sheet, index, label, data))
+
+
+def insert_batch(conn, table, rows):
+    if rows:
+        conn.execute(table.insert().returning(table.c.id), rows).close()
 
 
 def service_id(conn, portfolio_code, service_name):
@@ -178,20 +245,23 @@ def ingest_workflow(conn, book, _):
     sheet = book.worksheets[0]
     steps = next(sheet.iter_rows(min_row=3, max_row=3, values_only=True))
     _, sid = service_id(conn, "PIK", "TKDN")
+    previous = conn.scalar(select(func.max(s.workflow.c.revision)).where(s.workflow.c.service_id == sid))
     wid = new_id(conn, s.workflow, {
-        "service_id": sid, "name": "TKDN – referensi tahap sumber", "revision": 1,
+        "service_id": sid, "name": "TKDN – referensi tahap sumber", "revision": (previous or 0) + 1,
         "source_notes": (
             "Workbook memuat 19 entri. Dokumen fitur menyebut 17 tahap. "
             "Tentukan tahap, anotasi, pendahulu, kalender, dan pemicu SLA sebelum publikasi."
         ),
     })
-    count = 0
-    for col, value in enumerate(steps, 1):
-        if text := strip(value):
-            count += 1
-            new_id(conn, s.workflow_step, {"workflow_id": wid, "sequence": col, "name": text})
-            reference(conn, "workflow", sheet.title, col, text, {"source": "Baris 3", "column": col})
-    return {"source_entries": count, "workflow_id": wid, "published": False}
+    entries = [(col, text) for col, value in enumerate(steps, 1) if (text := strip(value))]
+    insert_batch(conn, s.workflow_step, [
+        {"workflow_id": wid, "sequence": col, "name": text} for col, text in entries
+    ])
+    insert_batch(conn, s.source_reference, [
+        reference_values("workflow", sheet.title, col, text, {"source": "Baris 3", "column": col})
+        for col, text in entries
+    ])
+    return {"source_entries": len(entries), "workflow_id": wid, "published": False}
 
 
 def ingest_workload(conn, book, _):
@@ -199,18 +269,20 @@ def ingest_workload(conn, book, _):
     data = list(sheet.iter_rows(min_row=2, values_only=True))
     orders = set()
     count = 0
+    customers, ambiguous = customer_index(conn)
     for index, r in enumerate(data, 2):
         if not nonempty(r):
             continue
         _, name, number, customer, work, porto, sub, month, year, team, sample, hours, sample2, fte = r
         if not all((name, number, customer, work, porto, sub, month, year)):
             raise ValueError(f"Identitas workload tidak lengkap pada baris {index}.")
-        key = digest_json(normalized(customer))
-        cid = conn.scalar(select(s.customer.c.id).where(s.customer.c.identity_key == key))
-        if cid is None:
-            cid = new_id(conn, s.customer, {"name": customer, "identity_key": key})
-        oid = conn.scalar(select(s.order.c.id).where(s.order.c.erp_no == str(number)))
+        load_customers(conn, customers, ambiguous, [customer])
+        cid = customers[digest_json(normalized(customer))]
+        prior = conn.execute(select(s.order).where(s.order.c.erp_no == str(number))).mappings().first()
         pid, sid = service_id(conn, porto, sub)
+        if prior and (prior["customer_id"], prior["portfolio_id"], prior["service_id"]) != (cid, pid, sid):
+            raise ValueError(f"Relasi order existing berbeda dari workbook Workload pada baris {index}.")
+        oid = prior["id"] if prior else None
         day = date(year, MONTHS_ID.index(month.lower()) + 1, 1)
         if oid is None:
             oid = new_id(conn, s.order, {
@@ -230,6 +302,10 @@ def ingest_workload(conn, book, _):
 
 def ingest_competency(conn, book, _):
     count = Counter()
+    training_records = {}
+    references = []
+    employees = dict(conn.execute(select(s.employee.c.npp, s.employee.c.id)).all())
+    new_employees = {}
     for sheet in book.worksheets:
         category = sheet.title
         for idx, row in enumerate(sheet.iter_rows(values_only=True), 1):
@@ -238,45 +314,74 @@ def ingest_competency(conn, book, _):
             if row[0]:
                 category = str(row[0])
             if sheet.max_column != 11:
-                reference(conn, "competency", sheet.title, idx, category, list(row))
+                references.append(reference_values("competency", sheet.title, idx, category, list(row)))
                 count["other_reference_rows"] += 1
                 continue
             if not isinstance(row[1], int):
                 continue
-            _, _, unit, _, identity, training, trained_on, issuer, status, *_ = row
-            reference(conn, "competency", sheet.title, idx, "Catatan pelatihan", list(row))
+            _, _, unit, period, identity, training, trained_on, issuer, status, updated, *_ = row
+            references.append(reference_values("competency", sheet.title, idx, "Catatan pelatihan", list(row)))
             count["source_training_rows"] += 1
             match = re.fullmatch(r" *(\d+)\s*-\s*(.+)", str(identity))
             if not match:
                 count["unmatched_person"] += 1
                 continue
             npp, name = match.groups()
-            eid = conn.scalar(select(s.employee.c.id).where(s.employee.c.npp == npp))
-            if eid is None:
-                count["personnel"] += 1
-                eid = new_id(conn, s.employee, {"npp": npp, "name": name.strip(), "unit": unit})
-            if training:
-                new_id(conn, s.competency, {
-                    "employee_id": eid, "name": training, "category": category,
-                    "issuer": issuer, "issued_on": date_source(trained_on) if trained_on else None,
-                    "source_status": status, "source_key": digest_json([sheet.title, idx]),
-                })
-                count["training_records"] += 1
-            else:
+            if npp not in employees:
+                new_employees.setdefault(npp, {"npp": npp, "name": name.strip(), "unit": unit})
+            if not training:
                 count["training_name_missing"] += 1
+                continue
+            issued_on = date_source(trained_on) if trained_on else None
+            identity_key = (npp, period, normalized(category), normalized(training), issued_on, normalized(issuer or ""))
+            stamp = updated if isinstance(updated, datetime) else datetime.min
+            data = {
+                "name": training, "category": category,
+                "issuer": issuer, "issued_on": issued_on,
+                "source_status": status, "source_key": digest_json([sheet.title, idx]),
+            }
+            prior = training_records.get(identity_key)
+            if prior:
+                count["training_duplicate_versions"] += 1
+                if stamp == prior[0] and status != prior[1]["source_status"]:
+                    raise ValueError(f"Status pelatihan bertentangan pada timestamp yang sama: {sheet.title}, baris {idx}.")
+            if not prior or stamp > prior[0]:
+                training_records[identity_key] = (stamp, data)
+    insert_batch(conn, s.source_reference, references)
+    if new_employees:
+        inserted = conn.execute(
+            s.employee.insert().returning(s.employee.c.npp, s.employee.c.id), list(new_employees.values())
+        )
+        employees.update(dict(inserted.all()))
+        count["personnel"] = len(new_employees)
+    existing = {
+        (r.employee_id, normalized(r.category or ""), normalized(r.name), r.issued_on, normalized(r.issuer or ""))
+        for r in conn.execute(select(s.competency.c.employee_id, s.competency.c.category, s.competency.c.name,
+                                     s.competency.c.issued_on, s.competency.c.issuer))
+    }
+    records = []
+    for identity, (_, data) in training_records.items():
+        employee_id = employees[identity[0]]
+        key = (employee_id, normalized(data["category"]), normalized(data["name"]),
+               data["issued_on"], normalized(data["issuer"] or ""))
+        if key in existing:
+            count["training_existing"] += 1
+            continue
+        records.append(dict(data, employee_id=employee_id))
+        count["training_records"] += 1
+    insert_batch(conn, s.competency, records)
     return dict(count)
 
 
 def ingest_requirements(conn, book, _):
-    n = 0
+    references = []
     for sheet in book.worksheets:
         for index, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), 2):
             if len(row) >= 9 and row[1]:
-                reference(conn, "requirements", sheet.title, index, row[1], dict(zip((
-                    "group", "menu", "display", "filters", "actions", "business_logic", "output", "tables", "roles",
-                ), row)))
-                n += 1
-    return {"menus": n}
+                fields = ("group", "menu", "display", "filters", "actions", "business_logic", "output", "tables", "roles")
+                references.append(reference_values("requirements", sheet.title, index, row[1], dict(zip(fields, row))))
+    insert_batch(conn, s.source_reference, references)
+    return {"menus": len(references)}
 
 
 INGEST = {
@@ -300,33 +405,43 @@ def may_import():
         fail("Impor ke database jaringan memerlukan persetujuan transfer dan ONWRD_ALLOW_REMOTE_IMPORT=true.", 403)
 
 
-def ingest(path: Path, dataset: str, preview=False):
-    may_import()
+def workbook_bytes(path):
     if path.stat().st_size > 64 * 1024 * 1024:
         raise ValueError("Ukuran workbook melampaui batas impor lokal.")
-    raw = path.read_bytes()
+    return path.read_bytes()
+
+
+def ingest_on(conn, path, dataset, raw, handler=None):
     checksum = hashlib.sha256(raw).hexdigest()
+    existing = conn.execute(select(s.imports).where(s.imports.c.dataset == dataset)).mappings().first()
+    if existing:
+        if existing["sha256"] != checksum:
+            raise ValueError(f"Versi sumber {dataset} berubah. Rekonsiliasi penggantian diperlukan sebelum impor ulang.")
+        return dict(existing["summary"], state="already_imported")
+    book = open_xlsx(raw, formulas=dataset == "competency")
+    try:
+        run = new_id(conn, s.imports, {
+            "dataset": dataset, "filename": path.name, "sha256": checksum, "summary": {},
+        })
+        report = (handler or INGEST[dataset])(conn, book, run)
+        conn.execute(s.imports.update().where(s.imports.c.id == run).values(summary=as_json(report)))
+        log(conn, "local-import", "import", dataset, run, detail=report)
+        return dict(as_json(report), state="imported")
+    finally:
+        book.close()
+
+
+def ingest(path: Path, dataset: str, preview=False):
+    may_import()
+    raw = workbook_bytes(path)
     with transaction() as conn:
         if conn.dialect.name == "postgresql":
             conn.exec_driver_sql("SELECT pg_advisory_xact_lock(78202331)")
-        existing = conn.execute(select(s.imports).where(s.imports.c.dataset == dataset)).mappings().first()
-        if existing:
-            if existing["sha256"] != checksum:
-                raise ValueError(f"Versi sumber {dataset} berubah. Rekonsiliasi penggantian diperlukan sebelum impor ulang.")
-            return dict(existing["summary"], state="already_imported")
-        book = open_xlsx(raw, formulas=dataset == "competency")
-        nested = conn.begin_nested()
-        try:
-            run = new_id(conn, s.imports, {
-                "dataset": dataset, "filename": path.name, "sha256": checksum, "summary": {},
-            })
-            report = INGEST[dataset](conn, book, run)
-            if preview:
-                nested.rollback()
-            else:
-                conn.execute(s.imports.update().where(s.imports.c.id == run).values(summary=as_json(report)))
-                log(conn, "local-import", "import", dataset, run, detail=report)
-                nested.commit()
-            return dict(as_json(report), state="preview" if preview else "imported")
-        finally:
-            book.close()
+        if not preview:
+            return ingest_on(conn, path, dataset, raw)
+        trial = conn.begin_nested()
+        result = ingest_on(conn, path, dataset, raw)
+        trial.rollback()
+        if result["state"] == "imported":
+            result["state"] = "preview"
+        return result

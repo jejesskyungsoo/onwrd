@@ -19,7 +19,7 @@ router = APIRouter(tags=["actions"])
 
 PERMISSIONS = {
     "workflows": {"publish": {"admin"}, "clone": {"admin"}},
-    "project_stages": {a: {"admin", "coordinator", "pic"} for a in ("start", "complete", "reopen")},
+    "project_stages": {a: {"admin", "coordinator", "pic"} for a in ("start", "complete", "reopen", "skip")},
     "documents": {"approve": {"admin", "reviewer"}, "request-revision": {"admin", "reviewer"}},
     "issues": {"close": {"admin", "coordinator", "pic"}},
     "assignments": {"approve": {"admin", "coordinator"}, "end": {"admin", "coordinator"}},

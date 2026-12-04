@@ -154,6 +154,9 @@ workflow_step = resource("workflow_steps", "Tahap workflow", "name", [
     ref("predecessor_id", "Tahap pendahulu", "workflow_steps"),
     f("sla_days", "SLA hari kerja", "integer"), f("sla_verified", "SLA terverifikasi", "boolean", required=True, default=False),
     f("annotation", "Catatan sumber", "memo"),
+    f("optional", "Tahap opsional", "boolean", required=True, default=False),
+    choice("milestone", "Fungsi tahap", "umum|open_order|invoicing|close_order", required=True,
+           default="umum", editable=False),
 ], read=OPS, unique=(("workflow_id", "sequence"),))
 document_master = resource("document_templates", "Template dokumen", "name", [
     ref("workflow_id", "Versi workflow", "workflows", required=True),
@@ -182,6 +185,7 @@ order = resource("orders", "Order", "erp_no", [
     f("received_on", "Tanggal masuk", "date", index=True), f("target_on", "Target selesai", "date"),
     choice("status", "Status", "baru|berjalan|selesai|batal", required=True, default="baru"),
     f("source_origin", "Sumber", editable=False), f("notes", "Catatan", "memo"),
+    f("source_seen_on", "Bukti transaksi pertama", "date", editable=False, index=True),
 ], write=COORD, period="received_on")
 application = resource("applications", "Permohonan SIINas", "number", [
     ref("order_id", "Order", "orders", required=True),
@@ -207,7 +211,8 @@ stage = resource("project_stages", "Tahap pekerjaan", "name", [
     ref("pic_id", "PIC", "employees"), f("started_on", "Mulai", "date"),
     f("completed_on", "Selesai", "date"), f("target_on", "Target", "date", index=True),
     f("evidence", "Referensi bukti"), f("notes", "Catatan", "memo"),
-    choice("status", "Status", "menunggu|berjalan|selesai", required=True, default="menunggu", editable=False),
+    choice("status", "Status", "menunggu|berjalan|selesai|dilewati", required=True, default="menunggu", editable=False),
+    f("optional", "Tahap opsional", "boolean", required=True, default=False, editable=False),
 ], read=OPS, write=EXEC, period="target_on", archive=False, unique=(("order_id", "step_id"),))
 document = resource("documents", "Checklist dokumen", "name", [
     ref("order_id", "Order", "orders", required=True),
@@ -319,6 +324,12 @@ revenue_target = resource("revenue_targets", "Target RKAP", "month", [
     f("amount", "Target RKAP (IDR)", "money", required=True),
     f("source_reference", "Referensi RKAP", required=True),
 ], read=FIN, write="admin finance", period="month", unique=(("portfolio_id", "month"),))
+annual_target = resource("annual_revenue_targets", "RKAP tahunan", "year", [
+    ref("portfolio_id", "Portofolio", "portfolios", required=True),
+    f("year", "Tahun", "integer", required=True, index=True),
+    f("amount", "Target RKAP (IDR)", "money", required=True),
+    f("source_reference", "Referensi RKAP", required=True),
+], read=FIN, write="admin finance", unique=(("portfolio_id", "year"),))
 revenue_actual = resource("revenue_actuals", "Realisasi pendapatan resmi", "reference", [
     ref("portfolio_id", "Portofolio", "portfolios", required=True),
     ref("order_id", "Order", "orders"),
@@ -429,6 +440,29 @@ workload_reference = resource("workload_reference", "Baseline FTE sumber", "sour
     f("reported_hours", "Jam sumber", "number", editable=False),
     f("reported_fte", "FTE sumber", "number", editable=False),
 ], read=OPS, write=COORD, period="month", archive=False)
+fte_observation = resource("fte_observations", "FTE TKDN sumber", "source_person", [
+    f("source_key", "Identitas sumber", required=True, unique=True, editable=False, visible=False),
+    ref("import_id", "Impor", "import_runs", required=True, editable=False, visible=False),
+    f("source_row", "Baris Input Hari", "integer", required=True, editable=False),
+    f("source_person", "Personel sumber", required=True, editable=False),
+    ref("employee_id", "Personel terverifikasi", "employees"),
+    f("month", "Bulan pelaksanaan", "date", editable=False, index=True),
+    f("source_orders", "Nomor order sumber", "memo", editable=False),
+    f("source_customer", "Pelanggan sumber", editable=False),
+    f("work", "Lingkup pekerjaan sumber", "memo", editable=False),
+    f("work_type", "Jenis pekerjaan", editable=False),
+    f("quantity", "Jumlah produk sumber", "number", editable=False),
+    choice("basis", "Dasar waktu", "aktual|estimasi|belum tersedia", required=True, editable=False),
+    f("person_days", "Hari-orang", "number", editable=False),
+    f("effective_days", "Hari efektif bulan", "number", editable=False),
+    f("hours", "Jam sumber", "number", editable=False),
+    f("fte", "FTE sumber", "number", editable=False),
+], read=OPS, write=COORD, period="month", archive=False)
+fte_order_link = Table(
+    "fte_order_links", metadata,
+    Column("observation_id", ForeignKey("fte_observations.id", ondelete="RESTRICT"), primary_key=True),
+    Column("order_id", ForeignKey("orders.id", ondelete="RESTRICT"), primary_key=True, index=True),
+)
 source_reference = resource("source_references", "Referensi workbook", "label", [
     f("source_key", "Identitas", required=True, unique=True, editable=False, visible=False),
     f("dataset", "Dataset", required=True, editable=False),

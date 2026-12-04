@@ -289,6 +289,7 @@ def test_source_ledger_signed_values_duplicate_review_and_currency(client, tmp_p
     before = ok(client.get(A + "revenue"))
     raw = {row["currency"]: row for row in before["source"]}
     assert Decimal(raw["IDR"]["source_total"]) == 220 and Decimal(raw["IDR"]["retained_total"]) == 100
+    assert raw["IDR"]["excluded"] == 1 and raw["USD"]["excluded"] == 0
     assert Decimal(raw["USD"]["source_total"]) == 3
     assert before["actual"] is None
     pid = ok(client.get(R + "portfolios", params={"f_code": "PIK"}))["items"][0]["id"]
@@ -297,7 +298,9 @@ def test_source_ledger_signed_values_duplicate_review_and_currency(client, tmp_p
                portfolio_id=pid, evidence="QA")
     duplicate = ok(client.get(R + "revenue_ledger", params={"f_duplicate_candidate": "true"}))["items"][0]
     create(client, "ledger_reviews", ledger_id=duplicate["id"], decision="masukkan", reason="Baris diakui dua kali secara sah saat QA")
-    assert Decimal(ok(client.get(A + "revenue", params={"basis": "historical"}))["actual"]) == 220
+    reviewed = ok(client.get(A + "revenue", params={"basis": "historical"}))
+    assert Decimal(reviewed["actual"]) == 220
+    assert all(row["excluded"] == 0 for row in reviewed["source"])
     assert ok(client.get(A + "revenue", params={"basis": "official"}))["actual"] is None
 
 

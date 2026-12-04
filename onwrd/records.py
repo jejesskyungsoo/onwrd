@@ -13,6 +13,8 @@ from .finance import validate_finance
 from .operations import generate_documents, generate_stages, order_setup, require_draft_workflow, validate_ops
 
 router = APIRouter(prefix="/records", tags=["records"])
+from .biu import EVIDENCE_KINDS, biu_portfolio_ids, evidence_for_biu
+
 NON_NEGATIVE = {
     "daily_hours", "contract_value", "estimated_hours", "unavailable_hours", "hours",
     "target_tkdn", "actual_tkdn", "tkdn", "probability", "monthly_hours",
@@ -88,6 +90,8 @@ def validate(conn, r, data, changes, old):
             fail(f"{field.label} harus lebih besar dari nol.")
     if table in (s.invoice, s.payment, s.allocation) and data["amount"] <= 0:
         fail("Nilai harus lebih besar dari nol.")
+    if table is s.annual_target and (not 2000 <= data["year"] <= 2100 or data["amount"] < 0):
+        fail("Gunakan tahun 2000–2100 dan target tahunan nonnegatif.")
     if table is s.fte_setting and data["month"].day != 1:
         fail("Parameter FTE menggunakan tanggal awal bulan.")
     if table is s.prospect and old and old["converted_order_id"]:
@@ -98,7 +102,7 @@ def validate(conn, r, data, changes, old):
 
 def create(conn, r, data, actor):
     table = r.table
-    if table.name in {"project_stages", "workload_reference"}:
+    if table.name in {"project_stages", "workload_reference", "fte_observations"}:
         fail("Record ini dibuat dari workflow atau sumber data.", 409)
     draft, changes = prepare(r, data)
     validate(conn, r, draft, changes, None)
@@ -146,10 +150,12 @@ def criteria(r, query):
     if r.archive and query.get("archived") != "semua":
         terms.append(table.c.archived.is_(query.get("archived") == "arsip"))
     if r.period:
-        for key, compare in (("from", table.c[r.period].__ge__), ("to", table.c[r.period].__le__)):
+        period = func.coalesce(table.c.received_on, table.c.source_seen_on) if table is s.order else table.c[r.period]
+        for key, compare in (("from", period.__ge__), ("to", period.__le__)):
             if raw := query.get(key):
                 try:
-                    terms.append(compare(date.fromisoformat(raw)))
+                    value = date.fromisoformat(raw)
+                    terms.append(compare(value.replace(day=1) if table is s.fte_observation else value))
                 except ValueError:
                     fail("Format periode harus YYYY-MM-DD.")
     fields = {field.name: field for field in r.fields if field.visible}
@@ -160,16 +166,32 @@ def criteria(r, query):
                 fail("Filter tidak dikenal.")
             parsed = value == "true" if field.kind == "boolean" and value in {"true", "false"} else value
             terms.append(table.c[field.name] == parse_field(field, parsed))
+    evidence = query.get("biu_evidence")
+    if table is s.ledger and evidence:
+        if evidence not in EVIDENCE_KINDS:
+            fail("Jenis bukti BIU tidak tersedia.")
+        terms.extend(evidence_for_biu(evidence))
+    if table is s.fte_observation and (order_id := query.get("fte_order_id")):
+        if not (len(order_id) <= 10 and order_id.isascii() and order_id.isdigit() and 0 < int(order_id) <= 2_147_483_647):
+            fail("Order FTE tidak valid.")
+        link = s.fte_order_link.c
+        terms.append(exists(select(link.order_id).where(
+            link.observation_id == table.c.id, link.order_id == int(order_id),
+        )))
     portfolio = query.get("portfolio")
-    if portfolio and table is s.ledger:
+    if table is s.ledger and (portfolio or query.get("biu_only") == "true"):
         mapping = s.account.c
+        portfolio_ids = select(s.portfolio.c.id).where(s.portfolio.c.code == portfolio) if portfolio else biu_portfolio_ids()
         terms.append(exists(select(mapping.id).where(
             mapping.account_code == table.c.account_code, mapping.source_type == table.c.kind,
-            mapping.archived.is_(False),
-            mapping.portfolio_id.in_(select(s.portfolio.c.id).where(s.portfolio.c.code == portfolio)),
+            mapping.archived.is_(False), mapping.portfolio_id.in_(portfolio_ids),
         )))
-    elif portfolio and table is s.order:
+    elif portfolio and "portfolio_id" in table.c:
         terms.append(table.c.portfolio_id.in_(select(s.portfolio.c.id).where(s.portfolio.c.code == portfolio)))
+    elif portfolio and "order_id" in table.c:
+        terms.append(table.c.order_id.in_(select(s.order.c.id).join(s.portfolio).where(
+            s.order.c.archived.is_(False), s.portfolio.c.code == portfolio,
+        )))
     if table is s.ledger and (query.get("pic_id") or query.get("order_status")):
         o = s.order.c
         filters = [o.archived.is_(False)]
@@ -196,7 +218,8 @@ def get_records(conn, r, query, limit, offset=0, with_count=True):
     sort = query.get("sort") or (r.period if r.period else "id")
     if sort not in fields:
         fail("Pengurutan tidak tersedia.")
-    ordering = table.c[sort].asc() if query.get("direction") == "asc" else table.c[sort].desc()
+    column = func.coalesce(table.c.received_on, table.c.source_seen_on) if table is s.order and not query.get("sort") else table.c[sort]
+    ordering = column.asc() if query.get("direction") == "asc" else column.desc()
     projection = [c for c in table.c if c.name not in {"content", "password_hash"}]
     rows = conn.execute(
         select(*projection).where(*terms).order_by(ordering.nulls_last(), table.c.id.desc()).limit(limit).offset(offset)

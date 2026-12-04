@@ -43,13 +43,15 @@ export const groups = [
 ];
 
 export const tabsFor = {
+  applications: [["source_references", "Rekap pengajuan"], ["applications", "Permohonan SIINas"]],
+  issues: [["source_references", "Catatan penagihan sumber"], ["issues", "Kendala & SLA"]],
   personnel: [["employees", "Personel"], ["competencies", "Kompetensi & pelatihan"]],
-  assignments: [["assignments", "Penugasan"], ["availability", "Cuti & tugas lain"]],
+  assignments: [["fte_observations", "Tim workbook TKDN"], ["assignments", "Penugasan"], ["availability", "Cuti & tugas lain"], ["source_references", "Tim Dokumen Pusat"]],
   tracking: [["project_stages", "Tahap pekerjaan"], ["stage_history", "Riwayat perubahan"]],
-  documents: [["documents", "Checklist"], ["document_revisions", "Versi dokumen"]],
-  certificates: [["certificates", "Sertifikat"], ["certificate_files", "Lampiran"]],
-  invoices: [["invoices", "Tagihan"], ["payments", "Pembayaran"], ["invoice_allocations", "Alokasi PAD"]],
-  pad: [["pad", "Daftar PAD"], ["pad_history", "Riwayat"]],
+  documents: [["source_references", "Rekap dokumen TKDN"], ["documents", "Checklist"], ["document_revisions", "Versi dokumen"]],
+  certificates: [["source_references", "Rekap penerbitan"], ["certificates", "Sertifikat"], ["certificate_files", "Lampiran"]],
+  invoices: [["revenue_ledger", "Invoice sumber BIU"], ["invoices", "Tagihan"], ["payments", "Pembayaran"], ["invoice_allocations", "Alokasi PAD"], ["source_references", "Catatan penagihan sumber"]],
+  pad: [["revenue_ledger", "Ledger PAD BIU"], ["pad", "Daftar PAD"], ["pad_history", "Riwayat"]],
   customers: [["customers", "Pelanggan"], ["contacts", "Kontak"]],
   prospects: [["prospects", "Peluang"], ["followups", "Tindak lanjut"], ["quotations", "SPH"]],
   master: [
@@ -59,9 +61,10 @@ export const tabsFor = {
   ],
   users: [["users", "Pengguna"], ["audit_events", "Log audit"]],
   imports: [["import_runs", "Riwayat impor"], ["source_references", "Referensi workbook"]],
-  workload: [["workload_plans", "Rencana kerja"], ["activities", "Aktivitas aktual"], ["workload_reference", "Baseline sumber"]],
+  workload: [["fte_observations", "FTE TKDN"], ["workload_plans", "Rencana kerja"], ["activities", "Aktivitas aktual"],
+    ["workload_reference", "Baseline awal"]],
   revenue: [
-    ["revenue_ledger", "Transaksi sumber"], ["revenue_actuals", "Aktual resmi"], ["revenue_targets", "Target RKAP"],
+    ["revenue_ledger", "Transaksi sumber"], ["revenue_actuals", "Aktual resmi"], ["revenue_targets", "RKAP bulanan"], ["annual_revenue_targets", "RKAP tahunan"],
     ["revenue_forecasts", "Forecast"], ["account_mappings", "Pemetaan akun"], ["ledger_reviews", "Review transaksi"],
   ],
 };

@@ -4,7 +4,7 @@ import {
   Gauge, Layers, SlidersHorizontal, TrendingUp,
 } from "lucide-react";
 import { api, date, link, money, month, number, percentage, query, today, useRequest } from "./api";
-import { portfolioNames } from "./navigation";
+import { portfolioNames, tabsFor } from "./navigation";
 import { Heading, ModuleTabs, ResourcePanel } from "./modules";
 import { Banner, Dialog, Download, Empty, Field, Loading, Reference } from "./ui";
 
@@ -18,7 +18,7 @@ const monthRange = (key) => {
 };
 const initial = (route) => ({
   from: route.filters.from || yearNow + "-01-01", to: route.filters.to || yearNow + "-12-31",
-  unit: route.filters.unit || semarang, portfolio: route.filters.portfolio || "",
+  unit: route.filters.unit || semarang, portfolio: route.filters.portfolio || "", biu_only: true,
 });
 const total = (rows, key) => {
   const values = (rows || []).map((row) => row[key]).filter((value) => value !== null && value !== undefined);
@@ -110,7 +110,7 @@ function ledgerFilters(filters) {
   return {
     from: filters.from, to: filters.to, tab: "revenue_ledger", portfolio: filters.portfolio, pic_id: filters.pic_id,
     order_status: filters.status, f_customer_id: filters.customer_id,
-    f_unit: filters.unit === "semua" ? "" : filters.unit,
+    f_unit: filters.unit === "semua" ? "" : filters.unit, biu_only: filters.biu_only,
   };
 }
 
@@ -226,7 +226,8 @@ function RevenueOverview({ result, filters }) {
     <div className="stats-grid">
       <Stat label="Realisasi diakui" icon={TrendingUp} value={money(result.actual)} foot={result.basis === "historical" ? "Basis sumber terpetakan" : "Basis jurnal resmi"} />
       <Stat label="Target RKAP terisi" icon={BarChart3} value={money(result.target)} tone="teal"
-        foot={result.target_complete ? "Cakupan target lengkap" : "Cakupan target belum lengkap"} />
+        foot={result.target_basis === "tahunan" ? "RKAP tahunan · aktual " + number(result.actual_month_count) + " bulan"
+          : result.target_complete ? "Cakupan target bulanan lengkap" : "Cakupan target bulanan belum lengkap"} />
       <Stat label="Capaian RKAP" icon={Gauge} tone="orange" value={percentage(result.achievement)} foot={"Selisih " + money(result.gap)} />
       <Stat label="Forecast tervalidasi" icon={ChartNoAxesCombined} tone="purple" value={money(result.forecast)} />
     </div>
@@ -254,7 +255,7 @@ function RevenueOverview({ result, filters }) {
 
 function Unmapped({ filters }) {
   const [offset, setOffset] = useState(0);
-  const { data, loading, error } = useRequest("/analytics/ledger-groups" + query({ ...filters, offset }));
+  const { data, loading, error } = useRequest("/analytics/ledger-groups" + query({ ...filters, biu_only: false, offset }));
   if (error) return <Banner tone="error">{error}</Banner>;
   if (loading && !data) return <Loading />;
   return <section className="card">
@@ -340,6 +341,8 @@ export function FinancePage(props) {
     </div>
     {data.error && <Banner tone="error">{data.error}</Banner>}
     {data.loading && !data.data && <Loading />}
+    {!isRevenue && meta.resources.revenue_ledger && <a className="text-link"
+      href={link("pad", { tab: "revenue_ledger", from: filters.from, to: filters.to, portfolio: filters.portfolio })}>Lihat ledger PAD BIU</a>}
     {show && data.data && (isRevenue ? <RevenueOverview result={data.data} filters={filters} /> : <section className="card">
       <div className="card-head"><div><h2>Prognosa bulanan</h2><p>Terbuka {money(data.data.forecast)} · Aktual disetujui {money(data.data.actual)}</p></div></div>
       <ResultTable headers={["Bulan", "Prognosa", "Aktual", "Detail"]} records={data.data.months} render={(row) => [
@@ -386,22 +389,27 @@ function Heatmap({ result }) {
 }
 
 export function WorkloadPage(props) {
-  const { route, item } = props;
+  const { route, item, meta } = props;
+  const tabs = tabsFor.workload.filter(([name]) => meta.resources[name]);
+  const activeTab = tabs.find(([name]) => name === route.filters.tab) || tabs[0];
+  const showingWorkbook = activeTab?.[0] === "fte_observations";
   const startMonth = today().slice(0, 7);
   const [filters, setFilters] = useState(() => ({ ...monthRange(startMonth), portfolio: route.filters.portfolio || "" }));
   const [revision, setRevision] = useState(0);
-  const result = useRequest("/analytics/workload" + query(filters), revision);
+  const result = useRequest(showingWorkbook ? null : "/analytics/workload" + query(filters), revision);
   return <div className="page-stack">
     <Heading title={item[1]} subtitle={item[4]} />
-    <ScopeFilters filters={filters} onChange={setFilters} hideYears allowPerson />
-    {result.error ? <Banner tone="error">{result.error}</Banner> : !result.data ? <Loading /> : <>
-      <div className="stats-grid">
-        <Stat label="Jam rencana" icon={CalendarDays} value={number(result.data.summary.planned)} />
-        <Stat label="Jam aktual disetujui" icon={Gauge} value={number(result.data.summary.actual)} tone="teal" />
-        <Stat label="Jam baseline dari workbook" icon={FileSpreadsheet} value={number(result.data.summary.reference_hours)} tone="purple" />
-      </div>
-      <Heatmap result={result.data} />
+    {!showingWorkbook && <>
+      <ScopeFilters filters={filters} onChange={setFilters} hideYears allowPerson />
+      {result.error ? <Banner tone="error">{result.error}</Banner> : !result.data ? <Loading /> : <>
+        <div className="stats-grid">
+          <Stat label="Jam rencana" icon={CalendarDays} value={number(result.data.summary.planned)} />
+          <Stat label="Jam aktual disetujui" icon={Gauge} value={number(result.data.summary.actual)} tone="teal" />
+          <Stat label="Jam baseline dari workbook" icon={FileSpreadsheet} value={number(result.data.summary.reference_hours)} tone="purple" />
+        </div>
+        <Heatmap result={result.data} />
+      </>}
     </>}
-    <ModuleTabs {...props} onChange={() => setRevision((v) => v + 1)} />
+    <ModuleTabs {...props} options={tabs} onChange={() => setRevision((v) => v + 1)} />
   </div>;
 }

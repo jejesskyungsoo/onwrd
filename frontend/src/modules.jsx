@@ -3,13 +3,13 @@ import {
   Archive, ArrowDownToLine, ArrowRight, CalendarDays, ChevronLeft, ChevronRight, ClipboardList, FileUp,
   Filter, LayoutGrid, List, MoreHorizontal, Plus, Search, Upload, X,
 } from "lucide-react";
-import { api, date, link, money, number, query, today, useRequest } from "./api";
+import { api, date, link, money, month, number, query, today, useRequest } from "./api";
 import { portfolioNames, roleNames, tabsFor } from "./navigation";
 import { Banner, Dialog, Download, Empty, Field, formatCell, Loading, Reference, Tag } from "./ui";
 
 const importable = ["orders", "products", "revenue_targets"];
 const columns = {
-  orders: ["erp_no", "title", "customer_id", "portfolio_id", "received_on", "target_on", "status"],
+  orders: ["erp_no", "title", "customer_id", "portfolio_id", "received_on", "source_seen_on", "target_on", "status"],
   applications: ["number", "order_id", "regulator_status", "received_on", "uploaded_on", "target_on"],
   products: ["name", "brand", "model", "order_id", "actual_tkdn", "status"],
   project_stages: ["sequence", "name", "order_id", "pic_id", "target_on", "status"],
@@ -21,12 +21,15 @@ const columns = {
   employees: ["name", "npp", "unit", "position", "daily_hours"],
   competencies: ["employee_id", "name", "category", "issued_on", "expires_on", "source_status"],
   workload_reference: ["source_person", "order_id", "employee_id", "month", "reported_hours", "reported_fte"],
+  fte_observations: ["source_person", "employee_id", "source_orders", "month", "basis", "person_days", "hours", "fte"],
+  annual_revenue_targets: ["year", "portfolio_id", "amount", "source_reference"],
   customers: ["name", "sector", "location"],
   prospects: ["title", "customer_id", "amount", "probability", "follow_up_on", "status"],
   invoices: ["number", "order_id", "kind", "amount", "issued_on", "status"],
   revenue_ledger: ["invoice_no", "order_no", "invoice_on", "kind", "currency", "amount", "duplicate_candidate"],
   workflows: ["name", "service_id", "revision", "status"],
   audit_events: ["created_at", "actor", "action", "entity", "record_id"],
+  source_references: ["label", "sheet", "row_no"],
   import_runs: ["created_at", "dataset", "filename", "sha256"],
 };
 const FIELDS = {
@@ -55,7 +58,7 @@ const links = {
   pad: [["pad", "pad_history", "pad_id", "Riwayat PAD"]],
 };
 const titles = Object.fromEntries([
-  ["start", "Mulai tahap"], ["complete", "Selesaikan tahap"], ["reopen", "Buka kembali"],
+  ["start", "Mulai tahap"], ["complete", "Selesaikan tahap"], ["reopen", "Buka kembali"], ["skip", "Lewati tahap opsional"],
   ["approve", "Setujui"], ["request-revision", "Minta revisi"], ["close", "Tutup kendala"], ["end", "Akhiri penugasan"],
   ["publish", "Publikasikan workflow"], ["clone", "Salin menjadi draf"], ["submit", "Ajukan"], ["review", "Tandai ditinjau"],
   ["return", "Kembalikan"], ["void", "Batalkan tagihan"], ["recognize", "Akui pendapatan"],
@@ -70,7 +73,7 @@ const actionRoles = {
 };
 const stateActions = {
   workflows: { draf: ["publish", "clone"], aktif: ["clone"], digantikan: ["clone"] },
-  project_stages: { menunggu: ["start"], berjalan: ["complete"], selesai: ["reopen"] },
+  project_stages: { menunggu: ["start"], berjalan: ["complete"], selesai: ["reopen"], dilewati: ["reopen"] },
   documents: { diterima: ["approve", "request-revision"], disetujui: ["request-revision"] },
   issues: { terbuka: ["close"] }, assignments: { draf: ["approve"], disetujui: ["end"] },
   activities: { diajukan: ["approve", "return"], disetujui: ["return"], dikembalikan: ["approve"] },
@@ -79,7 +82,7 @@ const stateActions = {
   revenue_forecasts: { draf: ["validate"], divalidasi: ["reconcile"] },
   prospects: { menang: ["convert"] },
 };
-const reasonActions = ["archive", "reopen", "return", "request-revision", "void", "publish"];
+const reasonActions = ["archive", "reopen", "return", "request-revision", "void", "publish", "skip"];
 
 export function Heading({ title, subtitle, children }) {
   return <div className="page-heading">
@@ -93,7 +96,7 @@ export function canEdit(name, row, spec) {
   if (["workflows", "assignments", "revenue_actuals", "revenue_forecasts"].includes(name)) return row.status === "draf";
   if (name === "invoices") return row.status !== "void";
   if (name === "prospects") return !row.converted_order_id;
-  if (["project_stages", "documents", "activities"].includes(name)) return !["selesai", "disetujui"].includes(row.status);
+  if (["project_stages", "documents", "activities"].includes(name)) return !["selesai", "dilewati", "disetujui"].includes(row.status);
   if (name === "pad") return ["draf", "dikembalikan"].includes(row.status);
   return true;
 }
@@ -103,6 +106,9 @@ function availableActions(name, row, role, spec) {
   const choices = actionRoles[name]?.includes(role) ? stateActions[name]?.[row.status] || [] : [];
   const result = choices.filter((action) => (name !== "pad" || role !== "coordinator" || action === "submit")
     && (name !== "prospects" || !row.converted_order_id));
+  if (name === "project_stages" && row.optional && choices.some((action) => action === "start" || action === "complete")) {
+    result.push("skip");
+  }
   if (name === "documents" && spec.writable) result.unshift("upload");
   if (name === "certificates" && spec.writable) result.unshift("upload-cert");
   if (spec.archivable && (name !== "workflows" || row.status === "draf") && !(name === "revenue_actuals" && row.status === "diakui")) {
@@ -228,6 +234,14 @@ function LinkedDetail({ name, row, resources, revision }) {
   const { data, loading, error } = useRequest(paths[name] || null, revision);
   const available = links[name]?.filter(([, entity]) => resources[entity]) || [];
   return <>
+    {name === "orders" && data?.position && <div className="inline-summary">
+      Posisi proyek <Tag value={data.position} />
+      {data.source_fte_rows > 0 && <a className="text-link" href={link("workload", {
+        tab: "fte_observations", fte_order_id: row.id,
+      })}>Lihat FTE sumber</a>}
+      {data.position === "Invoicing" && meta.resources.revenue_ledger &&
+        <a className="text-link" href={link("invoices", { tab: "revenue_ledger", f_order_no: row.erp_no })}>Lihat bukti invoice</a>}
+    </div>}
     {name === "orders" && data && data.related_counts.project_stages > 0 && <p className="inline-summary">
       {data.stages_completed} dari {data.related_counts.project_stages} tahap selesai
     </p>}
@@ -254,6 +268,8 @@ function LinkedDetail({ name, row, resources, revision }) {
       {available.map(([page, entity, relation, label]) => <a className="related-link" href={link(page, { tab: entity, ["f_" + relation]: row.id })}
         key={entity}>{label}<span>{data?.related_counts?.[entity] ?? null}<ArrowRight size={16} /></span></a>)}
     </div>}
+    {name === "source_references" && row.source_data?.order_id && resources.orders &&
+      <a className="button secondary" href={link("orders", { id: row.source_data.order_id })}>Lihat order terkait</a>}
     {name === "certificate_files" && <Download href={"/certificates/files/" + row.id + "/download"}>Unduh sertifikat</Download>}
     {name === "document_revisions" && <Download href={"/documents/revisions/" + row.id + "/download"}>Unduh file</Download>}
     {name === "revenue_ledger" && resources.ledger_reviews?.creatable && <a className="button secondary"
@@ -387,10 +403,10 @@ function RowTable({ name, spec, rows, labels, show, sort, sortBy }) {
 }
 
 function StageTimeline({ rows, show }) {
-  return <ol className="timeline">{rows.map((row) => <li key={row.id}>
-    <span className={"stage-index " + (row.status === "selesai" ? "done" : "")}>{row.sequence}</span>
-    <div><button className="text-link" onClick={() => show(row.id)}>{row.name}</button>
-      <p>Mulai {date(row.started_on)} · Target {date(row.target_on)} · Selesai {date(row.completed_on)}</p></div>
+  return <ol className="timeline">{rows.map((row) => <li key={row.step_id || row.id}>
+    <span className={"stage-index " + (["selesai", "Invoicing"].includes(row.status) ? "done" : "")}>{row.sequence}</span>
+    <div>{row.id ? <button className="text-link" onClick={() => show(row.id)}>{row.name}</button> : <strong>{row.name}</strong>}
+      <p>{row.optional ? "Opsional · " : ""}Mulai {date(row.started_on)} · Target {date(row.target_on)} · Selesai {date(row.completed_on)}</p></div>
     <Tag value={row.status} />
   </li>)}</ol>;
 }
@@ -431,6 +447,32 @@ function InlineOverview({ name, revision }) {
   return null;
 }
 
+function SourceFteSummary({ filters, revision }) {
+  const { data, error, loading } = useRequest("/analytics/source-fte" + query(filters), revision);
+  if (error) return <div className="panel"><Banner tone="error">{error}</Banner></div>;
+  if (loading && !data) return <Loading label="Memuat ringkasan FTE" />;
+  if (!data?.length) return null;
+
+  const estimates = data.reduce((count, row) => count + (row.basis === "estimasi" ? row.rows : 0), 0);
+  const calculated = data.reduce((count, row) => count + row.fte_rows, 0);
+  return <div className="panel stack">
+    <p className="muted">{number(calculated)} nilai FTE terhitung · {number(estimates)} baris estimasi</p>
+    <details>
+      <summary>Ringkasan FTE per bulan</summary>
+      <p className="muted">FTE dihitung dari hari-orang dibagi hari efektif bulan sesuai parameter workbook.</p>
+      <div className="table-scroll"><table className="data-table">
+        <thead><tr>{["Bulan", "Dasar waktu", "Baris", "Hari-orang", "Jam sumber", "FTE"].map((label) =>
+          <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{data.map((row) => <tr key={row.month + "-" + row.basis}>
+          <td>{row.month ? month(row.month.slice(0, 7)) : "Tanpa bulan"}</td><td>{row.basis}</td>
+          <td>{number(row.rows)}</td><td>{number(row.person_days)}</td><td>{number(row.hours)}</td>
+          <td>{number(row.fte)}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </details>
+  </div>;
+}
+
 export function ResourcePanel({ name, route, meta, user, onChange }) {
   const spec = meta.resources[name];
   const routeFilters = useMemo(() => Object.fromEntries(Object.entries(route.filters).filter(([key]) => key.startsWith("f_") || ["from", "to", "portfolio", "pic_id", "order_status"].includes(key))), [route.filters]);
@@ -456,7 +498,31 @@ export function ResourcePanel({ name, route, meta, user, onChange }) {
     return () => clearTimeout(timer);
   }, [term]);
   const timeline = name === "project_stages" && filter.f_order_id && !sort.field;
-  const common = { ...filter, q: search, sort: timeline ? "sequence" : sort.field, direction: timeline ? "asc" : sort.direction };
+  const trackingPath = timeline ? "/orders/" + filter.f_order_id + "/tracking" : null;
+  const tracking = useRequest(trackingPath, revision);
+  const [trackingError, setTrackingError] = useState("");
+  const [trackingBusy, setTrackingBusy] = useState(false);
+  const activate = async () => {
+    setTrackingBusy(true);
+    setTrackingError("");
+    try {
+      await api(trackingPath, { method: "POST" });
+      setRevision((value) => value + 1);
+    } catch (error) {
+      setTrackingError(error.message);
+    } finally {
+      setTrackingBusy(false);
+    }
+  };
+  const recap = name === "source_references" && {
+    applications: "submissions", documents: "documents", certificates: "certificates",
+    issues: "billing", invoices: "billing", assignments: "team",
+  }[route.page];
+  const evidence = name === "revenue_ledger" && { invoices: "invoice", pad: "pad" }[route.page];
+  const common = { ...filter, q: search, sort: timeline ? "sequence" : sort.field, direction: timeline ? "asc" : sort.direction,
+    biu_evidence: evidence || "", biu_only: name === "revenue_ledger" && route.page === "revenue" ? "true" : "",
+    ...(recap ? { f_dataset: "biu-tkdn-" + recap } : {}), fte_order_id: name === "fte_observations" ? route.filters.fte_order_id : "",
+  };
   const { data, error, loading } = useRequest(board ? null : "/records/" + name + query({ ...common, limit, offset }), revision);
   const rows = data?.items || [];
   const update = (id) => {
@@ -465,7 +531,7 @@ export function ResourcePanel({ name, route, meta, user, onChange }) {
     onChange?.();
   };
   const changeFilter = (key, value) => { setFilter((old) => ({ ...old, [key]: value })); setOffset(0); };
-  const keyFields = spec.fields.filter((f) => f.kind === "select" || f.ref || f.kind === "boolean" || ["account_code", "currency", "unit", "kind"].includes(f.name));
+  const keyFields = spec.fields.filter((f) => f.kind === "select" || f.ref || f.kind === "boolean" || ["account_code", "currency", "unit", "kind", "year", "order_no"].includes(f.name));
   const extra = keyFields.find((f) => f.name === filterField);
   const used = Object.entries(filter).filter(([, v]) => v);
   return <section className="card table-card">
@@ -479,6 +545,7 @@ export function ResourcePanel({ name, route, meta, user, onChange }) {
       </div>
     </div>
     <InlineOverview name={name} revision={revision} />
+    {name === "fte_observations" && route.page === "workload" && <SourceFteSummary filters={common} revision={revision} />}
     {!board && <div className="table-tools">
       <label className="search"><Search size={17} /><input aria-label="Cari record" placeholder="Cari record..." value={term} onChange={(e) => setTerm(e.target.value)} /></label>
       {keyFields.some((f) => f.name === "status") && <select aria-label="Status" value={filter.f_status || ""} onChange={(e) => changeFilter("f_status", e.target.value)}>
@@ -509,12 +576,20 @@ export function ResourcePanel({ name, route, meta, user, onChange }) {
         {spec.fields.find((f) => "f_" + f.name === field)?.label || (field === "from" ? "Mulai" : field === "to" ? "Sampai" : field === "portfolio" ? "Portofolio" : field === "pic_id" ? "PIC" : field === "order_status" ? "Status order" : "Arsip")}: {value}
         <X size={13} />
       </button>)}</div>}
-    {board ? <Kanban show={setOpened} revision={revision} /> : error ? <div className="panel"><Banner tone="error">{error}</Banner></div> :
+    {timeline ? <div className="panel stack">
+      {tracking.data && <div className="button-row">
+        <span>Posisi proyek <Tag value={tracking.data.position} /></span>
+        {tracking.data.can_activate && <button className="button secondary" disabled={trackingBusy} onClick={activate}>Siapkan tahapan</button>}
+      </div>}
+      {(tracking.error || trackingError) && <Banner tone="error">{tracking.error || trackingError}</Banner>}
+      {tracking.loading ? <Loading /> : tracking.data?.rows.length ? <StageTimeline rows={tracking.data.rows} show={setOpened} />
+        : <Empty title="Belum ada workflow tertaut">Posisi order tetap mengikuti bukti yang tersedia pada order.</Empty>}
+    </div> : board ? <Kanban show={setOpened} revision={revision} /> : error ? <div className="panel"><Banner tone="error">{error}</Banner></div> :
       loading && !rows.length ? <Loading /> : !rows.length ? <Empty title={search || used.length ? "Record tidak ditemukan" : "Belum ada record"}>
         {search || used.length ? "Ubah pencarian atau filter." : spec.creatable ? "Tambahkan record melalui formulir atau impor yang tersedia." : "Data muncul setelah sumber terkait tersedia."}
       </Empty> : <>
-        {timeline ? <StageTimeline rows={rows} show={setOpened} /> : <RowTable name={name} spec={spec} rows={rows} labels={data.labels}
-          show={setOpened} sort={sort} sortBy={(field) => { setOffset(0); setSort((old) => ({ field, direction: old.field === field && old.direction === "asc" ? "desc" : "asc" })); }} />}
+        <RowTable name={name} spec={spec} rows={rows} labels={data.labels}
+          show={setOpened} sort={sort} sortBy={(field) => { setOffset(0); setSort((old) => ({ field, direction: old.field === field && old.direction === "asc" ? "desc" : "asc" })); }} />
         <footer className="table-footer"><span>{number(offset + 1)}–{number(offset + rows.length)} dari {number(data.total)}</span>
           <div className="button-row"><button className="icon-button" aria-label="Halaman sebelumnya" disabled={offset === 0}
             onClick={() => setOffset(Math.max(0, offset - limit))}><ChevronLeft size={17} /></button>
@@ -542,17 +617,60 @@ export function ModuleTabs({ route, meta, user, item, onChange, options }) {
   </div>;
 }
 
+
+function ProjectPositions({ route }) {
+  const [portfolio, setPortfolio] = useState(route.filters.portfolio || "");
+  const [invoiced, setInvoiced] = useState(false);
+  const [search, setSearch] = useState("");
+  const [offset, setOffset] = useState(0);
+  const { data, error, loading } = useRequest("/project-progress" + query({ portfolio, invoiced, q: search, offset }));
+  return <section className="card table-card">
+    <div className="table-title"><div><h2>Posisi order BIU</h2><span>{data ? number(data.total) + " order" : "Project Tracking"}</span></div></div>
+    <div className="table-controls">
+      <label className="search"><Search size={17} /><input aria-label="Cari order proyek" placeholder="Nomor order atau pelanggan"
+        value={search} onChange={(event) => { setSearch(event.target.value); setOffset(0); }} /></label>
+      <select aria-label="Portofolio proyek" value={portfolio} onChange={(event) => { setPortfolio(event.target.value); setOffset(0); }}>
+        <option value="">Semua portofolio BIU</option>
+        {["PIK", "KSP", "BTBR", "MIN", "LSI"].map((code) => <option key={code}>{code}</option>)}
+      </select>
+      <label className="control"><input type="checkbox" checked={invoiced}
+        onChange={(event) => { setInvoiced(event.target.checked); setOffset(0); }} /> Hanya Invoicing</label>
+    </div>
+    {error ? <Banner tone="error">{error}</Banner> : loading && !data ? <Loading /> :
+      data?.items.length ? <div className="table-scroll"><table className="data-table">
+        <thead><tr>{["Order", "Pelanggan", "Pekerjaan", "Portofolio", "Tanggal referensi", "Posisi", "Tahapan"].map((name) =>
+          <th key={name} scope="col">{name}</th>)}</tr></thead>
+        <tbody>{data.items.map((row) => <tr key={row.id}>
+          <td><a className="text-link" href={link("orders", { id: row.id })}>{row.erp_no}</a></td>
+          <td>{row.customer}</td><td>{row.title}</td><td>{row.portfolio}</td><td>{date(row.reference_date)}</td>
+          <td><Tag value={row.position} /></td>
+          <td><a className="text-link" href={link("tracking", { tab: "project_stages", f_order_id: row.id })}>Lihat tahapan</a></td>
+        </tr>)}</tbody>
+      </table></div> : <Empty title="Order tidak ditemukan" />}
+    {data?.total > 25 && <div className="table-foot">
+      <span>{number(offset + 1)}–{number(Math.min(offset + 25, data.total))} dari {number(data.total)}</span>
+      <div className="button-row">
+        <button className="button secondary" disabled={!offset} onClick={() => setOffset(offset - 25)}>Sebelumnya</button>
+        <button className="button secondary" disabled={offset + 25 >= data.total} onClick={() => setOffset(offset + 25)}>Berikutnya</button>
+      </div>
+    </div>}
+  </section>;
+}
+
 export function ModulePage(props) {
   const { item, route, meta } = props;
   const [bulk, setBulk] = useState("");
   return <div className="page-stack">
     <Heading title={item[1]} subtitle={item[4]} />
+    {route.page === "tracking" && !route.filters.f_order_id && <ProjectPositions key={route.filters.portfolio || "biu"} route={route} />}
+    {route.page === "applications" && <Banner>Permohonan SIINas memakai nomor dan status regulator dari dokumen permohonan TKDN.</Banner>}
+    {route.page === "certificates" && <Banner>Catatan terbit pada rekap mengikuti data order. Daftar sertifikat memerlukan nomor dan tanggal terbit.</Banner>}
     {route.page === "master" && route.filters.tab === "workflows" &&
       <Banner>Workflow TKDN dari workbook tersedia sebagai draf. Validasi jumlah tahap, kalender, dan SLA sebelum publikasi.</Banner>}
     {route.page === "imports" && <>
       <div className="card panel stack">
         <h2>Impor Excel</h2>
-        <p className="muted">Jalankan impor kelima workbook resmi dari workstation. Formulir ini menerima order, produk, dan target RKAP.</p>
+        <p className="muted">Jalankan rekonsiliasi BIU dari workstation. Formulir menerima order, produk, dan target RKAP bulanan.</p>
         <div className="button-row">{importable.filter((name) => meta.resources[name]?.creatable).map((name) =>
           <button className="button secondary" key={name} onClick={() => setBulk(name)}><Upload size={16} /> {meta.resources[name].title}</button>)}</div>
       </div>
