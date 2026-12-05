@@ -48,14 +48,14 @@ export function formatCell(field, value, labels = {}) {
   return String(value);
 }
 
-export function Dialog({ title, subtitle, onClose, children }) {
+export function Dialog({ title, subtitle, onClose, children, wide }) {
   const ref = useRef(null);
   useEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
     return () => { if (dialog.open) dialog.close(); };
   }, []);
-  return <dialog ref={ref} className="dialog" aria-labelledby="dialog-title" onCancel={(e) => {
+  return <dialog ref={ref} className={wide ? "dialog dialog-wide" : "dialog"} aria-labelledby="dialog-title" onCancel={(e) => {
     e.preventDefault();
     onClose();
   }}>
@@ -67,7 +67,7 @@ export function Dialog({ title, subtitle, onClose, children }) {
   </dialog>;
 }
 
-export function Reference({ resource, field, value, onChange, placeholder = "Cari dan pilih", initialLabel, disabled }) {
+export function Reference({ resource, field, value, onChange, placeholder = "Cari dan pilih", initialLabel, disabled, filters, ariaLabel }) {
   const [term, setTerm] = useState("");
   const [open, setOpen] = useState(false);
   const [delayed, setDelayed] = useState("");
@@ -77,15 +77,15 @@ export function Reference({ resource, field, value, onChange, placeholder = "Car
     return () => clearTimeout(id);
   }, [term]);
   const url = "/records/" + resource + "/lookup/" + field;
-  const exact = useRequest(value && !initialLabel ? url + query({ id: value }) : null).data?.[0];
-  const options = useRequest(open ? url + query({ q: delayed }) : null);
+  const exact = useRequest(value && !initialLabel ? url + query({ ...filters, id: value }) : null).data?.[0];
+  const options = useRequest(open ? url + query({ ...filters, q: delayed }) : null);
   const list = Array.isArray(options.data) ? options.data : [];
   const label = initialLabel ?? exact?.label ?? (value ? "#" + value : "");
   const choose = (option) => { onChange(String(option.id)); setTerm(""); setOpen(false); setFocus(-1); };
   return <div className="reference">
     <div className="reference-field">
       <input
-        type="text" role="combobox" aria-expanded={open} aria-autocomplete="list" autoComplete="off"
+        type="text" role="combobox" aria-label={ariaLabel} aria-expanded={open} aria-autocomplete="list" autoComplete="off"
         value={open ? term : label} placeholder={placeholder} disabled={disabled}
         onFocus={() => { setOpen(true); setTerm(""); setFocus(-1); }}
         onChange={(event) => { setTerm(event.target.value); setFocus(-1); }}

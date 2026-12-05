@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { api, date, link, money, month, number, query, today, useRequest } from "./api";
 import { portfolioNames, roleNames, tabsFor } from "./navigation";
+import { catalogFilters, OrderTeamEditor, PersonnelWorkload, teamPayload } from "./personnel";
 import { Banner, Dialog, Download, Empty, Field, formatCell, Loading, Reference, Tag } from "./ui";
 
 const importable = ["orders", "products", "revenue_targets"];
@@ -117,9 +118,9 @@ function availableActions(name, row, role, spec) {
   return result;
 }
 
-function DefaultInput({ name, field, value, onChange, initialLabel }) {
+function DefaultInput({ name, field, value, onChange, initialLabel, filters }) {
   const change = (event) => onChange(field.kind === "boolean" ? event.target.checked : event.target.value);
-  if (field.ref) return <Reference resource={name} field={field.name} value={value} onChange={onChange} initialLabel={initialLabel} />;
+  if (field.ref) return <Reference resource={name} field={field.name} value={value} onChange={onChange} initialLabel={initialLabel} filters={filters} />;
   if (field.kind === "boolean") return <input className="check" type="checkbox" checked={Boolean(value)} onChange={change} />;
   if (field.kind === "select") return <select required={field.required} value={value ?? ""} onChange={change}>
     <option value="">Pilih {field.label.toLowerCase()}</option>
@@ -134,13 +135,21 @@ function DefaultInput({ name, field, value, onChange, initialLabel }) {
   />;
 }
 
-function EditRecord({ name, spec, row, labels, seed, onChange, onClose }) {
+function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange, onClose }) {
   const editing = Boolean(row);
   const [values, setValues] = useState(() => Object.fromEntries(spec.fields.filter((f) => f.editable).map((f) =>
-    [f.name, row ? row[f.name] : seed[f.name] ?? f.default ?? ""])));
+    [f.name, row ? row[f.name] : seed?.[f.name] ?? f.default ?? ""])));
+  const [team, setTeam] = useState(() => editing ? initialTeam : seed?.pic_id ? [{ employee_id: seed.pic_id, role: "PIC" }] : []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const editable = spec.fields.filter((f) => f.editable && (!editing || name !== "orders" || !["erp_no", "service_id", "portfolio_id"].includes(f.name)));
+  const orderForm = name === "orders";
+  const editable = spec.fields.filter((f) => f.editable && (!orderForm ||
+    (f.name !== "pic_id" && (!editing || !["erp_no", "service_id", "portfolio_id"].includes(f.name)))));
+  const setField = (field, value) => setValues(old => ({ ...old,
+    ...(field === "service_id" ? { work_type_id: "", catalog_product_id: "" } : {}),
+    ...(name === "products" && field === "order_id" ? { catalog_product_id: "" } : {}),
+    [field]: value,
+  }));
   const submit = async (event) => {
     event.preventDefault();
     const data = {};
@@ -149,6 +158,14 @@ function EditRecord({ name, spec, row, labels, seed, onChange, onClose }) {
       if (editing && String(value ?? "") === String(row[field.name] ?? "")) continue;
       if (!editing && (value === "" || value === null || value === undefined) && !field.required) continue;
       data[field.name] = value === "" ? null : value;
+    }
+    if (orderForm) {
+      if (team.some(member => !member.employee_id)) {
+        setError("Pilih personel pada setiap baris tim atau hapus baris yang belum diisi.");
+        return;
+      }
+      const selected = teamPayload(team);
+      if (!editing || JSON.stringify(selected) !== JSON.stringify(teamPayload(initialTeam))) data.team = selected;
     }
     if (values.password) data.password = values.password;
     if (editing) data.version = row.version;
@@ -165,13 +182,16 @@ function EditRecord({ name, spec, row, labels, seed, onChange, onClose }) {
     {error && <Banner tone="error">{error}</Banner>}
     <div className="field-grid">
       {editable.map((field) => <Field key={field.name} label={field.label} required={field.required}>
-        <DefaultInput name={name} field={field} value={values[field.name]} onChange={(value) => setValues((old) => ({ ...old, [field.name]: value }))}
+        <DefaultInput name={name} field={field} value={values[field.name]} onChange={(value) => setField(field.name, value)}
+          filters={catalogFilters(field.name, values)}
           initialLabel={String(values[field.name]) === String(row?.[field.name]) ? labels?.[field.name]?.[row?.[field.name]] : undefined} />
       </Field>)}
       {name === "users" && <Field label={editing ? "Kata sandi baru (opsional)" : "Kata sandi"} required={!editing}>
         <input type="password" autoComplete="new-password" minLength={12} required={!editing} onChange={(event) => setValues((old) => ({ ...old, password: event.target.value }))} />
       </Field>}
     </div>
+    {orderForm && ["baru", "berjalan"].includes(values.status || "baru") &&
+      <OrderTeamEditor values={values} orderId={row?.id} team={team} onChange={setTeam} />}
     <footer className="dialog-actions"><button type="button" className="button secondary" onClick={onClose}>Batal</button>
       <button className="button primary" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button></footer>
   </form>;
@@ -239,8 +259,18 @@ function LinkedDetail({ name, row, resources, revision }) {
       {data.source_fte_rows > 0 && <a className="text-link" href={link("workload", {
         tab: "fte_observations", fte_order_id: row.id,
       })}>Lihat FTE sumber</a>}
-      {data.position === "Invoicing" && meta.resources.revenue_ledger &&
+      {data.position === "Invoicing" && resources.revenue_ledger &&
         <a className="text-link" href={link("invoices", { tab: "revenue_ledger", f_order_no: row.erp_no })}>Lihat bukti invoice</a>}
+    </div>}
+    {name === "orders" && (data?.team?.length > 0 || data?.previous_team?.length > 0) && <div className="related">
+      <h3>Tim order</h3>
+      {data.team.length > 0 && <ul className="personnel-facts">{data.team.map(member =>
+        <li key={member.employee_id + member.role}>{member.name} · {member.role}
+          {member.assigned_on && " · " + date(member.assigned_on)}</li>)}</ul>}
+      {data.previous_team.length > 0 && <details><summary>Riwayat anggota yang diganti</summary>
+        <ul className="personnel-facts">{data.previous_team.map((member, index) =>
+          <li key={index}>{member.name} · {member.role} · {date(member.assigned_on)} – {date(member.released_on)}</li>)}</ul>
+      </details>}
     </div>}
     {name === "orders" && data && data.related_counts.project_stages > 0 && <p className="inline-summary">
       {data.stages_completed} dari {data.related_counts.project_stages} tahap selesai
@@ -292,11 +322,11 @@ function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved }) {
     setMessage("Perubahan berhasil disimpan.");
   };
   return <Dialog title={mode === "create" ? "Tambah " + spec.title : mode === "edit" ? "Edit " + spec.title : spec.title}
-    subtitle={row ? String(row[spec.label] ?? "#" + row.id) : null} onClose={onClose}>
+    subtitle={row ? String(row[spec.label] ?? "#" + row.id) : null} onClose={onClose} wide={name === "orders" && mode !== "detail"}>
     {mode === "create" && <EditRecord name={name} spec={spec} seed={seed} onChange={saved} onClose={onClose} />}
     {error && <Banner tone="error">{error}</Banner>}
     {loading && !row && <Loading />}
-    {row && mode === "edit" && <EditRecord name={name} spec={spec} row={row} labels={data.labels} onChange={saved} onClose={() => setMode("detail")} />}
+    {row && mode === "edit" && <EditRecord name={name} spec={spec} row={row} labels={data.labels} initialTeam={data.team} onChange={saved} onClose={() => setMode("detail")} />}
     {row && mode === "detail" && <div className="stack">
       {message && <Banner tone="success">{message}</Banner>}
       <dl className="record-detail">
@@ -606,14 +636,14 @@ export function ResourcePanel({ name, route, meta, user, onChange }) {
   </section>;
 }
 
-export function ModuleTabs({ route, meta, user, item, onChange, options }) {
-  const categories = (options ?? tabsFor[route.page] ?? [[item[3], item[1]]]).filter(([name]) => meta.resources[name]);
+export function ModuleTabs({ route, meta, user, item, onChange, options, panels }) {
+  const categories = (options ?? tabsFor[route.page] ?? [[item[3], item[1]]]).filter(([name]) => meta.resources[name] || panels?.[name]);
   const active = categories.some(([name]) => name === route.filters.tab) ? route.filters.tab : categories[0]?.[0];
   if (!active) return null;
   return <div className="stack">
     {categories.length > 1 && <div className="tabs" aria-label="Submenu">{categories.map(([name, label]) => <a key={name} href={link(route.page, { tab: name })}
       aria-current={active === name ? "page" : undefined} className={active === name ? "is-current" : ""}>{label}</a>)}</div>}
-    <ResourcePanel key={active} name={active} route={route} meta={meta} user={user} onChange={onChange} />
+    {panels?.[active] ?? <ResourcePanel key={active} name={active} route={route} meta={meta} user={user} onChange={onChange} />}
   </div>;
 }
 
@@ -661,7 +691,10 @@ export function ModulePage(props) {
   const { item, route, meta } = props;
   const [bulk, setBulk] = useState("");
   return <div className="page-stack">
-    <Heading title={item[1]} subtitle={item[4]} />
+    <Heading title={item[1]} subtitle={item[4]}>
+      {route.page === "assignments" && meta.resources.fte_observations &&
+        <a className="button secondary" href={link("workload", { tab: "personnel_workload" })}>Beban FTE BIU</a>}
+    </Heading>
     {route.page === "tracking" && !route.filters.f_order_id && <ProjectPositions key={route.filters.portfolio || "biu"} route={route} />}
     {route.page === "applications" && <Banner>Permohonan SIINas memakai nomor dan status regulator dari dokumen permohonan TKDN.</Banner>}
     {route.page === "certificates" && <Banner>Catatan terbit pada rekap mengikuti data order. Daftar sertifikat memerlukan nomor dan tanggal terbit.</Banner>}
@@ -679,6 +712,8 @@ export function ModulePage(props) {
         <ImportPanel name={bulk} spec={meta.resources[bulk]} />
       </Dialog>}
     </>}
-    <ModuleTabs {...props} />
+    <ModuleTabs {...props} panels={route.page === "assignments" && meta.resources.assignments ? {
+      personnel_workload: <PersonnelWorkload key={route.filters.person || "all"} initialPerson={route.filters.person} />,
+    } : undefined} />
   </div>;
 }

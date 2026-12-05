@@ -93,3 +93,69 @@ test("actual PostgreSQL dashboard, period filter, and transaction drill-down", a
   await expect(page.getByLabel("Periode", { exact: true })).toHaveValue("2025");
   await expect(chart.getByRole("link").first()).toBeVisible();
 });
+
+test("new order recommends personnel and saves two PICs and two Assessors", async ({ page }) => {
+  test.skip(real, "Order entry uses the isolated browser database.");
+  const pageErrors = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await login(page);
+  const create = async (name, data) => {
+    const response = await page.request.post("/api/records/" + name, { data });
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  };
+  const res = await page.request.get("/api/records/portfolios?f_code=PIK");
+  const portfolio = (await res.json()).items[0].id;
+  const service = await create("services", { code: "QA-TEAM", name: "Layanan QA tim", portfolio_id: portfolio, requires_application: true });
+  await create("customers", { name: "Pelanggan QA tim" });
+  const one = await create("employees", { name: "Personel tim Alfa" });
+  const catalogue = await create("work_catalog", { service_id: service.id, kind: "produk", name: "Motor QA tim" });
+  for (const name of ["Bravo", "Charlie", "Delta"]) await create("employees", { name: "Personel tim " + name });
+  await create("competencies", { employee_id: one.id, name: "Inspeksi QA", issued_on: "2021-01-01" });
+  await create("service_requirements", { service_id: service.id, catalog_product_id: catalogue.id, name: "Inspeksi QA",
+    assignment_role: "PIC", certificate_required: false });
+
+  await page.getByRole("link", { name: "Order Management", exact: true }).click();
+  await page.getByRole("button", { name: "Tambah", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const choose = async (label, name, index = 0) => {
+    await dialog.getByRole("combobox", { name: label, exact: true }).nth(index).fill(name);
+    await dialog.getByRole("option", { name, exact: true }).click();
+  };
+  await dialog.getByLabel("Nomor order ERP").fill("QA-PERSONNEL-UI");
+  await dialog.getByRole("textbox", { name: "Pekerjaan", exact: true }).fill("Uji tim order");
+  await choose("Pelanggan", "Pelanggan QA tim");
+  await choose("Portofolio", "PIK");
+  await choose("Layanan", "Layanan QA tim");
+  await choose("Produk katalog", "Motor QA tim");
+  const candidate = dialog.getByRole("row", { name: /Personel tim Alfa/ });
+  await expect(candidate.getByText("Prioritas utama", { exact: true })).toBeVisible();
+  await candidate.getByRole("button", { name: "Pilih Personel tim Alfa sebagai PIC" }).click();
+  await dialog.getByRole("button", { name: "Tambah PIC" }).click();
+  await choose("Personel PIC", "Personel tim Bravo", 1);
+  await dialog.getByRole("button", { name: "Tambah Assessor" }).click();
+  await choose("Personel Assessor", "Personel tim Charlie");
+  await dialog.getByRole("button", { name: "Tambah Assessor" }).click();
+  await choose("Personel Assessor", "Personel tim Delta", 1);
+  await dialog.getByRole("button", { name: "Tambah Assessor" }).click();
+  await dialog.getByRole("button", { name: "Hapus Assessor" }).last().click();
+  await expect(dialog.getByText(/Setelah disimpan · 0,5 poin/)).toHaveCount(4);
+  await dialog.getByRole("button", { name: "Simpan", exact: true }).click();
+  await expect(dialog.getByText("Personel tim Delta · Assessor", { exact: false })).toBeVisible();
+  await dialog.getByRole("button", { name: "Tutup", exact: true }).click();
+  await page.getByRole("link", { name: "Workload Analysis", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "FTE Personel BIU" })).toBeVisible();
+  const fteFilters = page.getByRole("form", { name: "Filter workload FTE" });
+  await expect(fteFilters.getByRole("combobox")).toHaveCount(0);
+  await fteFilters.getByRole("textbox", { name: "Bulan", exact: true }).fill("2026-13");
+  await fteFilters.getByRole("button", { name: "Terapkan" }).click();
+  await expect(page.getByRole("alert")).toContainText("format YYYY-MM");
+  await page.getByRole("link", { name: "Beban penugasan", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Distribusi workload" })).toBeVisible();
+  await page.getByRole("button", { name: "Personel tim Alfa", exact: true }).click();
+  await expect(page.getByRole("link", { name: "QA-PERSONNEL-UI", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Assignment & ST", exact: true }).click();
+  await page.getByRole("link", { name: "Tim order", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Distribusi workload" })).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});

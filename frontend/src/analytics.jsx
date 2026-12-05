@@ -6,6 +6,8 @@ import {
 import { api, date, link, money, month, number, percentage, query, today, useRequest } from "./api";
 import { portfolioNames, tabsFor } from "./navigation";
 import { Heading, ModuleTabs, ResourcePanel } from "./modules";
+import { PersonnelWorkload } from "./personnel";
+import { FteWorkload } from "./fte-workload";
 import { Banner, Dialog, Download, Empty, Field, Loading, Reference } from "./ui";
 
 const yearNow = Math.max(2026, Number(today().slice(0, 4)));
@@ -388,19 +390,47 @@ function Heatmap({ result }) {
   </section>;
 }
 
+function WorkloadHoursFilter({ filters, onApply }) {
+  const [draft, setDraft] = useState(filters);
+  const change = (field, value) => setDraft(previous => ({ ...previous, [field]: value }));
+  return <form className="card panel stack" onSubmit={event => {
+    event.preventDefault();
+    onApply({ ...draft, portfolio: (draft.portfolio || "").trim().toUpperCase(), person_name: (draft.person_name || "").trim() });
+  }} aria-label="Filter jam kerja">
+    <div className="field-grid personnel-filters">
+      <Field label="Dari"><input type="date" value={draft.from || ""} onChange={e => change("from", e.target.value)} /></Field>
+      <Field label="Sampai"><input type="date" value={draft.to || ""} onChange={e => change("to", e.target.value)} /></Field>
+      <Field label="Portofolio"><input type="text" placeholder="Mis. PIK" maxLength={4}
+        value={draft.portfolio || ""} onChange={e => change("portfolio", e.target.value)} /></Field>
+      <Field label="Nama personel"><input type="search" placeholder="Ketik nama pegawai" maxLength={120}
+        value={draft.person_name || ""} onChange={e => change("person_name", e.target.value)} /></Field>
+    </div>
+    <button type="submit" className="button primary">Terapkan</button>
+  </form>;
+}
+
 export function WorkloadPage(props) {
   const { route, item, meta } = props;
-  const tabs = tabsFor.workload.filter(([name]) => meta.resources[name]);
+  const [revision, setRevision] = useState(0);
+  const panels = {
+    ...(meta.resources.fte_observations ? {
+      personnel_workload: <FteWorkload key={(route.filters.q || "") + "|" + (route.filters.month || "")}
+        initialName={route.filters.q} initialMonth={route.filters.month} revision={revision} />,
+    } : {}),
+    ...(meta.resources.assignments ? {
+      staff_assignments: <PersonnelWorkload key={route.filters.person || "all"} initialPerson={route.filters.person} />,
+    } : {}),
+  };
+  const tabs = tabsFor.workload.filter(([name]) => meta.resources[name] || panels[name]);
   const activeTab = tabs.find(([name]) => name === route.filters.tab) || tabs[0];
-  const showingWorkbook = activeTab?.[0] === "fte_observations";
+  const showingHours = Boolean(activeTab) && !["fte_observations", "personnel_workload", "staff_assignments"].includes(activeTab[0]);
   const startMonth = today().slice(0, 7);
   const [filters, setFilters] = useState(() => ({ ...monthRange(startMonth), portfolio: route.filters.portfolio || "" }));
-  const [revision, setRevision] = useState(0);
-  const result = useRequest(showingWorkbook ? null : "/analytics/workload" + query(filters), revision);
+  const result = useRequest(showingHours ? "/analytics/workload" + query(filters) : null, revision);
   return <div className="page-stack">
     <Heading title={item[1]} subtitle={item[4]} />
-    {!showingWorkbook && <>
-      <ScopeFilters filters={filters} onChange={setFilters} hideYears allowPerson />
+    {showingHours && <>
+      <WorkloadHoursFilter filters={filters} onApply={setFilters} />
       {result.error ? <Banner tone="error">{result.error}</Banner> : !result.data ? <Loading /> : <>
         <div className="stats-grid">
           <Stat label="Jam rencana" icon={CalendarDays} value={number(result.data.summary.planned)} />
@@ -410,6 +440,6 @@ export function WorkloadPage(props) {
         <Heatmap result={result.data} />
       </>}
     </>}
-    <ModuleTabs {...props} options={tabs} onChange={() => setRevision((v) => v + 1)} />
+    <ModuleTabs {...props} options={tabs} panels={panels} onChange={() => setRevision((v) => v + 1)} />
   </div>;
 }

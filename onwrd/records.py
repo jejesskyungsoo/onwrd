@@ -11,6 +11,7 @@ from .config import settings
 from .db import connection, transaction
 from .finance import validate_finance
 from .operations import generate_documents, generate_stages, order_setup, require_draft_workflow, validate_ops
+from .personnel import is_order_pic, order_team_change, order_team_rows, save_order_team, validate_policy
 
 router = APIRouter(prefix="/records", tags=["records"])
 from .biu import EVIDENCE_KINDS, biu_portfolio_ids, evidence_for_biu
@@ -41,7 +42,7 @@ def meta(user=Depends(current_user)):
                 "title": r.title, "label": r.label, "fields": public_fields(r), "period": r.period,
                 "archivable": r.archive and user["role"] in r.writers and k != "workload_reference",
                 "writable": user["role"] in r.writers,
-                "creatable": user["role"] in r.writers and k not in {"project_stages", "workload_reference"},
+                "creatable": user["role"] in r.writers and k not in {"project_stages", "workload_reference", "workload_policy"},
             }
             for k, r in s.RESOURCES.items() if user["role"] in r.readers
         },
@@ -86,12 +87,14 @@ def validate(conn, r, data, changes, old):
             fail(f"{field.label} tidak boleh negatif.")
         if field.name in {"target_tkdn", "actual_tkdn", "tkdn", "probability"} and value > 100:
             fail(f"{field.label} maksimal 100.")
-        if field.name in {"hours", "monthly_hours", "daily_hours"} and value <= 0:
+        if field.name in {"hours", "monthly_hours", "daily_hours", "workload_capacity"} and value <= 0:
             fail(f"{field.label} harus lebih besar dari nol.")
     if table in (s.invoice, s.payment, s.allocation) and data["amount"] <= 0:
         fail("Nilai harus lebih besar dari nol.")
     if table is s.annual_target and (not 2000 <= data["year"] <= 2100 or data["amount"] < 0):
         fail("Gunakan tahun 2000–2100 dan target tahunan nonnegatif.")
+    if table is s.workload_policy:
+        validate_policy(data)
     if table is s.fte_setting and data["month"].day != 1:
         fail("Parameter FTE menggunakan tanggal awal bulan.")
     if table is s.prospect and old and old["converted_order_id"]:
@@ -102,14 +105,19 @@ def validate(conn, r, data, changes, old):
 
 def create(conn, r, data, actor):
     table = r.table
-    if table.name in {"project_stages", "workload_reference", "fte_observations"}:
-        fail("Record ini dibuat dari workflow atau sumber data.", 409)
+    if table.name in {"project_stages", "workload_reference", "fte_observations", "workload_policy"}:
+        fail("Record ini tersedia melalui workflow, sumber data, atau konfigurasi bawaan.", 409)
+    team = None
+    if table is s.order:
+        data, team = order_team_change(conn, data)
     draft, changes = prepare(r, data)
     validate(conn, r, draft, changes, None)
     if table is s.order:
         changes = order_setup(conn, changes)
     row_id = new_id(conn, table, changes)
     if table is s.order:
+        if team:
+            save_order_team(conn, row_id, team, actor)
         generate_stages(conn, row_id, changes)
     elif table is s.product:
         parent = one(conn, s.order, changes["order_id"])
@@ -198,7 +206,7 @@ def criteria(r, query):
         if value := query.get("pic_id"):
             if not value.isascii() or not value.isdecimal() or len(value) > 10:
                 fail("Filter PIC tidak valid.")
-            filters.append(o.pic_id == int(value))
+            filters.append(is_order_pic(o, int(value)))
         if value := query.get("order_status"):
             filters.append(o.status == value)
         terms.append(table.c.order_no.in_(select(o.erp_no).where(*filters)))
@@ -245,6 +253,8 @@ def find_labels(conn, r, rows):
 
 @router.get("/{name}/lookup/{field}")
 def lookup(name: str, field: str, q: str = "", id: int | None = None,
+           catalog_service: int | None = Query(None, ge=1), catalog_kind: str | None = None,
+           catalog_order: int | None = Query(None, ge=1),
            conn=Depends(connection), user=Depends(current_user)):
     resource = resource_for(name, user)
     fk = next((f for f in resource.fields if f.name == field and f.ref and f.visible), None)
@@ -261,6 +271,13 @@ def lookup(name: str, field: str, q: str = "", id: int | None = None,
             query = query.where(table.c.archived.is_(False))
         if q.strip():
             query = query.where(cast(label, String).icontains(q.strip()[:120], autoescape=True))
+    if table is s.work_catalog:
+        if catalog_order and not catalog_service:
+            catalog_service = one(conn, s.order, catalog_order)["service_id"]
+        if catalog_service:
+            query = query.where(table.c.service_id == catalog_service)
+        if catalog_kind:
+            query = query.where(table.c.kind == catalog_kind)
     result = conn.execute(query.order_by(label, table.c.id).limit(40)).mappings().all()
     return as_json([{"id": r["id"], "label": r["label"] or f"#{r['id']}"} for r in result])
 
@@ -277,7 +294,10 @@ def list_records(name: str, request: Request, limit: int = Query(25, ge=1, le=10
 def detail(name: str, record_id: int, user=Depends(current_user), conn=Depends(connection)):
     r = resource_for(name, user)
     row = one(conn, r.table, record_id, include_archived=True)
-    return {"item": serialize(r, row), "labels": find_labels(conn, r, [row])}
+    result = {"item": serialize(r, row), "labels": find_labels(conn, r, [row])}
+    if r.table is s.order and user["role"] in r.writers:
+        result["team"] = as_json(order_team_rows(conn, row))
+    return result
 
 
 @router.post("/{name}", status_code=201)
@@ -296,9 +316,12 @@ def change(name: str, record_id: int, body: dict = Body(), user=Depends(current_
         row = one(conn, table, record_id, lock=True)
         check_version(row, body)
         data = {k: v for k, v in body.items() if k != "version"}
+        team = None
+        if table is s.order:
+            data, team = order_team_change(conn, data, row)
         draft, changes = prepare(r, data, row)
         validate(conn, r, draft, changes, row)
-        if not changes:
+        if not changes and team is None:
             return serialize(r, row)
         if table is s.users:
             one(conn, s.users, user["id"], lock=True)
@@ -307,6 +330,8 @@ def change(name: str, record_id: int, body: dict = Body(), user=Depends(current_
             if {"password_hash", "active", "role"} & changes.keys():
                 conn.execute(delete(s.sessions).where(s.sessions.c.user_id == record_id))
         result = update_row(conn, table, row, changes)
+        if team is not None:
+            save_order_team(conn, record_id, team, user["username"])
         if table is s.pad:
             pad_history(conn, result, user["username"])
         log(conn, user["username"], "edit", name, record_id, detail={"columns": sorted(set(changes) - {"password_hash"})})

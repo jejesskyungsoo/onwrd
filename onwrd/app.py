@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from . import actions, analytics, auth, excel_api, records, schema as s
+from . import actions, analytics, auth, excel_api, personnel, records, schema as s, workload_fte
 from .biu import invoice_issued, position
 from .common import as_json, fail, log, one
 from .config import ROOT, flag
@@ -79,6 +79,14 @@ def order_context(record_id: int, conn=Depends(connection), user=Depends(auth.cu
         result["source_fte_rows"] = conn.scalar(select(func.count()).select_from(s.fte_order_link).where(
             s.fte_order_link.c.order_id == record_id,
         ))
+    if user["role"] in s.RESOURCES["assignments"].readers:
+        result["team"] = [{key: member[key] for key in ("employee_id", "name", "role", "assigned_on")}
+                          for member in personnel.order_team_rows(conn, row)]
+        t = s.order_team.c
+        result["previous_team"] = [dict(member) for member in conn.execute(select(
+            s.employee.c.name, t.role, t.assigned_on, t.released_on,
+        ).select_from(s.order_team.join(s.employee)).where(t.order_id == record_id, t.released_on.is_not(None))
+          .order_by(t.released_on.desc(), t.id.desc()).limit(50)).mappings()]
     return as_json(result)
 
 
@@ -165,7 +173,7 @@ def checklist(user=Depends(auth.current_user), conn=Depends(connection)):
     return {"required": total, "approved": valid, "rate": 100 * valid / total if total else None}
 
 
-for route in (auth.router, records.router, actions.router, analytics.router, excel_api.router):
+for route in (auth.router, records.router, actions.router, analytics.router, personnel.router, workload_fte.router, excel_api.router):
     api.include_router(route)
 app.include_router(api)
 dist = ROOT / "frontend" / "dist"

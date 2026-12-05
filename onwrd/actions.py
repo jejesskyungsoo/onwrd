@@ -13,6 +13,7 @@ from .config import settings
 from .db import connection, transaction
 from .finance import invoice_amounts
 from .operations import assignment_check, clone_workflow, publish, stage_action
+from .personnel import validate_st_role
 from .records import check_version, create, pad_history, resource_for, update_row
 
 router = APIRouter(tags=["actions"])
@@ -69,6 +70,7 @@ def dispatch(conn, table, row, action, body, reason, actor):
     if table is s.assignment:
         if action == "approve" and row["status"] == "draf":
             checks = assignment_check(conn, row, lock=True)
+            validate_st_role(conn, one(conn, s.order, row["order_id"]), row["employee_id"], row["assignment_role"])
             if checks["missing"]:
                 fail("Kompetensi wajib belum valid: " + ", ".join(checks["missing"]), 409)
             if (checks["conflicts"] or checks["over_capacity"]) and not reason:
@@ -236,7 +238,7 @@ def reset_demo(body: dict = Body(), user=Depends(current_user)):
         fail("Reset hanya tersedia pada database demo terpisah.", 409)
     if body.get("confirmation") != "RESET DEMO":
         fail("Ketik RESET DEMO untuk mengonfirmasi reset.")
-    preserve = {"portfolios", "users", "sessions", "login_limits", "audit_events"}
+    preserve = {"portfolios", "users", "sessions", "login_limits", "audit_events", "workload_policy"}
     with transaction() as conn:
         for table in reversed(s.metadata.sorted_tables):
             if table.name == "users":

@@ -4,10 +4,11 @@ from sqlalchemy import func, or_, select, update
 
 from .biu import standard_workflow
 from .common import fail, local_today, new_id, one
+from .personnel import competence_rows, evaluate_competence, requirements_for, validate_catalog
 from .schema import (
     activity, application, assignment, availability, calendar, certificate, competency, document, document_master,
     employee, issue, order, product, service, service_requirement, stage, workflow, workflow_step,
-    workload_plan,
+    workload_plan, work_catalog,
 )
 
 
@@ -68,6 +69,8 @@ def validate_ops(conn, table, r, old):
             fail("Layanan harus termasuk dalam portofolio order.")
         if old and any(r[k] != old[k] for k in ("erp_no", "service_id", "portfolio_id")):
             fail("Nomor ERP, layanan, dan portofolio melekat pada histori order.", 409)
+        if not old or any(r.get(key) != old[key] for key in ("work_type_id", "catalog_product_id")):
+            validate_catalog(conn, r["service_id"], r.get("work_type_id"), r.get("catalog_product_id"))
         ordered_dates(r, "received_on", "target_on", "order")
         if r["status"] == "selesai":
             if not old:
@@ -84,8 +87,18 @@ def validate_ops(conn, table, r, old):
             fail("Layanan order belum dikonfigurasi untuk SIINas.")
         ordered_dates(r, "received_on", "uploaded_on", "SIINas")
         ordered_dates(r, "received_on", "target_on", "target SIINas")
+    elif table is work_catalog:
+        if old and any(r[key] != old[key] for key in ("kind", "service_id")):
+            fail("Jenis katalog dan layanan melekat pada histori. Buat entri lain untuk klasifikasi baru.")
+        if r.get("group_name") and r["kind"] != "produk":
+            fail("Kelompok hanya digunakan pada katalog produk.")
+    elif table is service_requirement:
+        if not old or any(r.get(key) != old[key] for key in ("service_id", "work_type_id", "catalog_product_id")):
+            validate_catalog(conn, r["service_id"], r.get("work_type_id"), r.get("catalog_product_id"))
     elif table is product:
-        one(conn, order, r["order_id"], lock=True)
+        parent = one(conn, order, r["order_id"], lock=True)
+        if not old or any(r.get(key) != old[key] for key in ("order_id", "catalog_product_id")):
+            validate_catalog(conn, parent["service_id"], None, r.get("catalog_product_id"))
         same_order(conn, r, "application_id", application)
         match = select(product.c.id).where(
             product.c.archived.is_(False), product.c.order_id == r["order_id"],
@@ -306,16 +319,14 @@ def stage_action(conn, row, action):
 def assignment_check(conn, row, lock=False):
     person = one(conn, employee, row["employee_id"], lock=lock)
     linked = one(conn, order, row["order_id"])
-    requirements = conn.execute(select(service_requirement.c.name).where(
-        service_requirement.c.service_id == linked["service_id"], service_requirement.c.archived.is_(False),
-        or_(service_requirement.c.assignment_role.is_(None), service_requirement.c.assignment_role == row["assignment_role"]),
-    )).scalars().all()
-    valid = set(conn.execute(select(competency.c.name).where(
-        competency.c.employee_id == person["id"], competency.c.archived.is_(False),
-        competency.c.issued_on <= row["start_on"], competency.c.expires_on >= row["end_on"],
-        competency.c.certificate_no.is_not(None),
-    )).scalars())
-    missing = [name for name in requirements if name.casefold() not in {v.casefold() for v in valid}]
+    product_id = linked["catalog_product_id"]
+    if row["product_id"]:
+        scope_product = one(conn, product, row["product_id"], include_archived=True)
+        product_id = scope_product["catalog_product_id"] or product_id
+    requirements = requirements_for(conn, linked["service_id"], linked["work_type_id"], product_id, row["assignment_role"])
+    skill = evaluate_competence(requirements, competence_rows(conn, [person["id"]]).get(person["id"], []),
+                                row["start_on"], row["end_on"])
+    missing = skill["missing"]
     overlap = conn.execute(select(assignment.c.id, assignment.c.letter_no, assignment.c.start_on, assignment.c.end_on).where(
         assignment.c.employee_id == person["id"], assignment.c.id != row["id"], assignment.c.archived.is_(False),
         assignment.c.status == "disetujui", assignment.c.start_on <= row["end_on"],

@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     JSON, Boolean, CheckConstraint, Column, Date, DateTime, ForeignKey, Integer,
-    LargeBinary, MetaData, Numeric, String, Table, Text, UniqueConstraint,
+    Index, LargeBinary, MetaData, Numeric, String, Table, Text, UniqueConstraint,
 )
 
 metadata = MetaData(naming_convention={
@@ -120,6 +120,7 @@ employee = resource("employees", "Personel", "name", [
     f("npp", "NPP", unique=True), f("name", "Nama personel", required=True, index=True),
     f("unit", "Unit kerja"), f("position", "Jabatan"),
     f("daily_hours", "Jam kerja per hari", "number"),
+    f("workload_capacity", "Kapasitas workload (poin)", "number"),
     f("source_key", "Identitas sumber", unique=True, editable=False, visible=False),
 ], read=OPS+" finance", write=COORD)
 competency = resource("competencies", "Kompetensi dan pelatihan", "name", [
@@ -136,11 +137,20 @@ service = resource("services", "Layanan", "name", [
     f("requires_application", "Menggunakan SIINas", "boolean", required=True, default=False),
     f("description", "Deskripsi", "memo"),
 ], write=ADMIN)
+work_catalog = resource("work_catalog", "Klasifikasi pekerjaan dan produk", "name", [
+    ref("service_id", "Layanan", "services", required=True),
+    choice("kind", "Klasifikasi", "jenis pekerjaan|produk", required=True),
+    f("name", "Nama", required=True, index=True),
+    f("group_name", "Kelompok produk"),
+], read=OPS, unique=(("service_id", "kind", "name"),))
 service_requirement = resource("service_requirements", "Syarat kompetensi", "name", [
     ref("service_id", "Layanan", "services", required=True),
     f("name", "Nama kompetensi yang wajib", required=True),
     f("assignment_role", "Peran penugasan"),
-], read=OPS, unique=(("service_id", "name", "assignment_role"),))
+    ref("work_type_id", "Jenis pekerjaan", "work_catalog"),
+    ref("catalog_product_id", "Produk katalog", "work_catalog"),
+    f("certificate_required", "Sertifikat berlaku wajib", "boolean", required=True, default=True),
+], read=OPS, unique=(("service_id", "name", "assignment_role", "work_type_id", "catalog_product_id"),))
 workflow = resource("workflows", "Versi workflow", "name", [
     ref("service_id", "Layanan", "services", required=True),
     f("name", "Nama workflow", required=True),
@@ -174,19 +184,67 @@ fte_setting = resource("fte_parameters", "Parameter FTE", "name", [
     f("monthly_hours", "Jam / 1 FTE", "number", required=True), f("notes", "Dasar validasi", "memo", required=True),
 ], read=OPS, period="month")
 
+WORKLOAD_DEFAULTS = {
+    "light": 1, "medium": 2, "complex": 3,
+    "low_points": 2, "high_points": 5, "low_percent": 40, "high_percent": 80,
+    "availability_weight": 40, "experience_weight": 35, "competence_weight": 25,
+    "experience_target": 3, "allocation": "merata", "allow_dual_role": False,
+}
+COMPLEXITIES = ("ringan", "sedang", "kompleks")
+TEAM_ROLES = ("PIC", "Assessor")
+
+workload_policy = resource("workload_policy", "Kebijakan workload personel", "name", [
+    f("name", "Kebijakan", required=True, editable=False),
+    f("light", "Bobot ringan", "number", required=True, default=1),
+    f("medium", "Bobot sedang", "number", required=True, default=2),
+    f("complex", "Bobot kompleks", "number", required=True, default=3),
+    f("low_points", "Batas rendah ke sedang (poin)", "number", required=True, default=2),
+    f("high_points", "Batas sedang ke tinggi (poin)", "number", required=True, default=5),
+    f("low_percent", "Batas rendah ke sedang (% kapasitas)", "number", required=True, default=40),
+    f("high_percent", "Batas sedang ke tinggi (% kapasitas)", "number", required=True, default=80),
+    f("availability_weight", "Bobot ketersediaan (%)", "integer", required=True, default=40),
+    f("experience_weight", "Bobot pengalaman (%)", "integer", required=True, default=35),
+    f("competence_weight", "Bobot kompetensi (%)", "integer", required=True, default=25),
+    f("experience_target", "Target pengalaman setara untuk skor penuh", "integer", required=True, default=3),
+    choice("allocation", "Metode alokasi", "merata|kontribusi", required=True, default="merata"),
+    f("allow_dual_role", "Izinkan PIC sekaligus Assessor", "boolean", required=True, default=False),
+], read=OPS, archive=False)
+
 order = resource("orders", "Order", "erp_no", [
     f("erp_no", "Nomor order ERP", required=True, unique=True),
     ref("customer_id", "Pelanggan", "customers", required=True),
     ref("service_id", "Layanan", "services", required=True),
     ref("portfolio_id", "Portofolio", "portfolios", required=True),
     ref("workflow_id", "Versi workflow", "workflows", editable=False),
-    ref("pic_id", "PIC", "employees"), f("title", "Pekerjaan", required=True),
+    ref("pic_id", "PIC utama", "employees"), f("title", "Pekerjaan", required=True),
+    ref("work_type_id", "Jenis pekerjaan", "work_catalog"),
+    ref("catalog_product_id", "Produk katalog", "work_catalog"),
+    choice("complexity", "Kompleksitas", "ringan|sedang|kompleks"),
     f("quotation_no", "Nomor SPH"), f("contract_value", "Nilai order (IDR)", "money"),
     f("received_on", "Tanggal masuk", "date", index=True), f("target_on", "Target selesai", "date"),
     choice("status", "Status", "baru|berjalan|selesai|batal", required=True, default="baru"),
     f("source_origin", "Sumber", editable=False), f("notes", "Catatan", "memo"),
     f("source_seen_on", "Bukti transaksi pertama", "date", editable=False, index=True),
 ], write=COORD, period="received_on")
+
+order_team = Table(
+    "order_team", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("order_id", ForeignKey("orders.id", ondelete="RESTRICT"), nullable=False, index=True),
+    Column("employee_id", ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False, index=True),
+    Column("role", String(80), nullable=False),
+    Column("sequence", Integer, nullable=False),
+    Column("contribution", Numeric(24, 6)),
+    Column("reason", Text),
+    Column("assigned_on", Date, nullable=False),
+    Column("released_on", Date),
+    CheckConstraint("role IN ('PIC', 'Assessor')", name="role"),
+    CheckConstraint("contribution > 0", name="contribution"),
+)
+active_team = order_team.c.released_on.is_(None)
+Index("uq_order_team_active", order_team.c.order_id, order_team.c.employee_id, order_team.c.role,
+      unique=True, postgresql_where=active_team, sqlite_where=active_team)
+
 application = resource("applications", "Permohonan SIINas", "number", [
     ref("order_id", "Order", "orders", required=True),
     f("number", "Nomor SIINas", required=True, unique=True),
@@ -199,6 +257,7 @@ product = resource("products", "Produk", "name", [
     ref("order_id", "Order", "orders", required=True),
     ref("application_id", "Permohonan SIINas", "applications"),
     f("name", "Nama produk", required=True, index=True), f("brand", "Merek"), f("model", "Model"),
+    ref("catalog_product_id", "Produk katalog", "work_catalog"),
     f("location", "Lokasi"), f("target_tkdn", "Target TKDN (%)", "number"),
     f("actual_tkdn", "Hasil TKDN (%)", "number"), f("target_on", "Target selesai", "date"),
     choice("status", "Status", "baru|berjalan|selesai|batal", required=True, default="baru"),

@@ -11,6 +11,7 @@ from .auth import current_user
 from .biu import biu_portfolio_ids, ledger_included
 from .common import as_json, fail, local_today, log, new_id, one, required_text
 from .db import connection, transaction
+from .personnel import is_order_pic
 from .finance import invoice_amounts
 from .operations import workday_age
 from .records import criteria, resource_for
@@ -58,7 +59,9 @@ def port_ids(sc):
 def order_terms(sc, use_date=True):
     t = s.order.c
     terms = [t.archived.is_(False)]
-    for column, value in ((t.pic_id, sc.pic_id), (t.customer_id, sc.customer_id), (t.status, sc.status)):
+    if sc.pic_id:
+        terms.append(is_order_pic(t, sc.pic_id))
+    for column, value in ((t.customer_id, sc.customer_id), (t.status, sc.status)):
         if value:
             terms.append(column == value)
     if sc.portfolio:
@@ -475,7 +478,7 @@ def pipeline(conn=Depends(connection), user=Depends(current_user)):
 
 @router.get("/workload")
 def workload(sc: Scope = Depends(scope), person: int | None = Query(None, ge=1),
-             conn=Depends(connection), user=Depends(current_user)):
+             person_name: str = Query("", max_length=120), conn=Depends(connection), user=Depends(current_user)):
     resource_for("workload_plans", user)
     end = sc.end or local_today()
     start = sc.start or end.replace(day=1)
@@ -492,6 +495,7 @@ def workload(sc: Scope = Depends(scope), person: int | None = Query(None, ge=1),
     ]
     people = conn.execute(select(e.id, e.name, e.daily_hours).where(
         e.archived.is_(False), *([e.id == person] if person else [e.id.in_(select(a.employee_id).where(*assign_filter))]),
+        *([e.name.icontains(person_name.strip(), autoescape=True)] if person_name.strip() else []),
     ).order_by(e.name).limit(100)).mappings().all()
     ids = [r["id"] for r in people]
     past = {}
