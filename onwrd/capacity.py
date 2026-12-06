@@ -13,7 +13,7 @@ from .actual_workload import actual_work, period
 from .auth import current_user
 from .common import allowed, as_json, fail, local_today
 from .db import connection
-from .personnel import competence_rows, evaluate_competence, requirements_for
+from .personnel import assignment_requirements, competence_rows, evaluate_competence
 from .workdays import calendar_overrides, is_workday
 
 router = APIRouter(prefix="/intelligence", tags=["workforce"])
@@ -65,10 +65,11 @@ def coverage_for(conn, assignments, employees):
     certificates = competence_rows(conn, employees)
     eligible = matched = incomplete = unmapped = 0
     for row in assignments:
-        product = row.product_work_catalog or row.catalog_product_id
-        key = (row.service_id, row.work_type_id, product, row.assignment_role)
+        key = (row.order_id, row.product_id, row.assignment_role)
         if key not in requirements:
-            requirements[key] = requirements_for(conn, *key)
+            scope = (row.product_work_catalog, row.product_name) if row.product_id else None
+            requirements[key] = assignment_requirements(conn, row.order_id, row.service_id, row.work_type_id,
+                                                        row.catalog_product_id, row.assignment_role, assigned_product=scope)
         required = requirements[key]
         if not required:
             unmapped += 1
@@ -132,9 +133,9 @@ def capacity_report(
     standard = capacity_on(days, STANDARD, {})
     actual_standard = capacity_on(actual_days, STANDARD, {})
     assigned = conn.execute(select(
-        a.employee_id, a.product_id, a.status, a.start_on, a.end_on, a.assignment_role,
+        a.employee_id, a.order_id, a.product_id, a.status, a.start_on, a.end_on, a.assignment_role,
         o.service_id, o.work_type_id, o.catalog_product_id, o.status.label("order_status"),
-        p.catalog_product_id.label("product_work_catalog"),
+        p.catalog_product_id.label("product_work_catalog"), p.name.label("product_name"),
     ).select_from(base.outerjoin(s.product, p.id == a.product_id)).where(
         *authorized, a.start_on <= last, a.end_on >= first,
     )).all()

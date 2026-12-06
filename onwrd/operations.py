@@ -8,7 +8,7 @@ from . import schema as s
 from .biu import TKDN_SERVICE, standard_workflow
 from .workdays import count_workdays, workday_deadline
 from .common import fail, local_today, new_id, one
-from .personnel import competence_rows, evaluate_competence, requirements_for, validate_catalog
+from .personnel import assignment_requirements, competence_rows, evaluate_competence, validate_catalog
 from .schema import (
     activity, application, assignment, calendar, certificate, competency, document, document_master,
     employee, issue, order, product, service, service_requirement, stage, workflow, workflow_step,
@@ -64,6 +64,17 @@ def require_draft_workflow(conn, workflow_id):
     if ver["status"] != "draf":
         fail("Versi yang telah dipublikasikan bersifat tetap. Salin menjadi draf baru.", 409)
     return ver
+
+
+SIINAS_SERVICE_CODES = (TKDN_SERVICE, "TKDN")
+
+
+def siinas_service_ids():
+    return select(service.c.id).where(service.c.code.in_(SIINAS_SERVICE_CODES), service.c.requires_application.is_(True))
+
+
+def order_uses_siinas(conn, row):
+    return conn.scalar(siinas_service_ids().where(service.c.id == row["service_id"])) is not None
 
 
 def validate_ops(conn, table, r, old):
@@ -224,13 +235,17 @@ def validate_ops(conn, table, r, old):
             ))
             if pending:
                 fail("Selesaikan semua tahap workflow terlebih dahulu.", 409)
-    elif table is service and r.get("subportfolio_id"):
-        if one(conn, s.subportfolio, r["subportfolio_id"])["portfolio_id"] != r["portfolio_id"]:
+    elif table is service:
+        if r.get("subportfolio_id") and one(conn, s.subportfolio, r["subportfolio_id"])["portfolio_id"] != r["portfolio_id"]:
             fail("Subportofolio harus berasal dari portofolio yang sama.")
+        if r.get("requires_application") and r["code"] not in SIINAS_SERVICE_CODES and (
+            not old or old["requires_application"] != r["requires_application"] or old["code"] != r["code"]
+        ):
+            fail("SIINas hanya dapat diaktifkan untuk layanan TKDN.")
     elif table is application:
         parent = one(conn, order, r["order_id"])
-        if not one(conn, service, parent["service_id"])["requires_application"]:
-            fail("Layanan order belum dikonfigurasi untuk SIINas.")
+        if (not old or old["order_id"] != r["order_id"]) and not order_uses_siinas(conn, parent):
+            fail("Pilih order TKDN yang dikonfigurasi untuk SIINas.")
         ordered_dates(r, "received_on", "uploaded_on", "SIINas")
         ordered_dates(r, "received_on", "target_on", "target SIINas")
     elif table is work_catalog:
@@ -246,6 +261,9 @@ def validate_ops(conn, table, r, old):
         if not old or any(r.get(key) != old[key] for key in ("order_id", "catalog_product_id")):
             validate_catalog(conn, parent["service_id"], None, r.get("catalog_product_id"))
         same_order(conn, r, "application_id", application)
+        if r.get("application_id") and (not old or old["application_id"] != r["application_id"]
+                                       or old["order_id"] != r["order_id"]) and not order_uses_siinas(conn, parent):
+            fail("Permohonan SIINas hanya dapat ditautkan pada produk order TKDN.")
         match = select(product.c.id).where(
             product.c.archived.is_(False), product.c.order_id == r["order_id"],
             func.lower(product.c.name) == r["name"].lower(),
@@ -543,13 +561,15 @@ def has_issued_result(conn, parent):
 
 
 def assignment_check(conn, row, lock=False):
+    linked = one(conn, order, row["order_id"], lock=lock)
     person = one(conn, employee, row["employee_id"], lock=lock)
-    linked = one(conn, order, row["order_id"])
-    product_id = linked["catalog_product_id"]
+    assigned_product = None
     if row["product_id"]:
         scope_product = one(conn, product, row["product_id"], include_archived=True)
-        product_id = scope_product["catalog_product_id"] or product_id
-    requirements = requirements_for(conn, linked["service_id"], linked["work_type_id"], product_id, row["assignment_role"])
+        assigned_product = (scope_product["catalog_product_id"], scope_product["name"])
+    requirements = assignment_requirements(conn, linked["id"], linked["service_id"], linked["work_type_id"],
+                                            linked["catalog_product_id"], row["assignment_role"],
+                                            assigned_product=assigned_product)
     skill = evaluate_competence(requirements, competence_rows(conn, [person["id"]]).get(person["id"], []),
                                 row["start_on"], row["end_on"])
     missing = skill["missing"]

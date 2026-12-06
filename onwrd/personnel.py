@@ -58,21 +58,97 @@ def validate_catalog(conn, service_id, work_type_id, catalog_product_id):
     return selected
 
 
-def requirements_for(conn, service_id, work_type_id, catalog_product_id, role):
+def parse_order_requirements(value):
+    if not isinstance(value, list) or len(value) > 50:
+        fail("Gunakan daftar maksimal 50 syarat kompetensi per order.")
+    rows = []
+    seen = set()
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {"name", "assignment_role", "certificate_required"}:
+            fail("Format syarat kompetensi order tidak valid.")
+        name = parse_field(s.f("name", "Nama kompetensi", required=True), item.get("name"))
+        role = item.get("assignment_role", "semua")
+        if role not in ("semua", *s.TEAM_ROLES):
+            fail("Pilih peran yang memerlukan kompetensi.")
+        certificate = parse_field(s.f("certificate_required", "Sertifikat wajib", "boolean", required=True),
+                                  item.get("certificate_required", False))
+        key = (name.casefold(), role)
+        if key in seen:
+            fail("Syarat kompetensi yang sama sudah tercatat untuk peran ini.")
+        seen.add(key)
+        rows.append({"name": name, "assignment_role": role, "certificate_required": certificate})
+    return rows
+
+
+def order_requirements(conn, order_id):
+    req = s.order_requirement.c
+    return [dict(row) for row in conn.execute(select(req.name, req.assignment_role, req.certificate_required)
+                                            .where(req.order_id == order_id).order_by(req.id)).mappings()]
+
+
+def save_order_requirements(conn, order_id, requirements, actor):
+    table = s.order_requirement
+    conn.execute(table.delete().where(table.c.order_id == order_id))
+    if requirements:
+        conn.execute(table.insert(), [dict(row, order_id=order_id) for row in requirements])
+    log(conn, actor, "order-competencies", "orders", order_id, detail={"requirements": requirements})
+
+
+def product_scope(conn, service_id, product_id=None, *, order_id=None, names=()):
+    catalog = s.work_catalog.c
+    entries = [(product_id, None)] if product_id else []
+    if order_id is not None:
+        p = s.product.c
+        entries.extend(conn.execute(select(p.catalog_product_id, p.name).where(
+            p.order_id == order_id, p.archived.is_(False), visible(s.product),
+        )).all())
+    entries.extend((None, name) for name in names)
+    if not entries:
+        return [], []
+    by_id = {row["id"]: row for row in conn.execute(select(s.work_catalog).where(
+        catalog.service_id == service_id, catalog.kind == "produk", catalog.archived.is_(False),
+    )).mappings()}
+    by_name = defaultdict(list)
+    for row in by_id.values():
+        by_name[row["name"].strip().casefold()].append(row)
+    matched, unmapped = {}, {}
+    for ident, name in entries:
+        namesakes = by_name.get((name or "").strip().casefold(), ())
+        row = by_id.get(ident) if ident else None
+        if not ident and len(namesakes) == 1:
+            row = namesakes[0]
+        if row:
+            matched[row["id"]] = row
+        elif name:
+            unmapped[name.strip().casefold()] = name.strip()
+    return list(matched.values()), list(unmapped.values())
+
+
+def requirements_for(conn, service_id, work_type_id, product_ids, role, additional=()):
     req = s.service_requirement.c
     rows = conn.execute(select(req.name, req.assignment_role, req.certificate_required).where(
         req.service_id == service_id, req.archived.is_(False),
         or_(req.work_type_id.is_(None), req.work_type_id == work_type_id),
-        or_(req.catalog_product_id.is_(None), req.catalog_product_id == catalog_product_id),
-    ).order_by(req.id)).all()
+        or_(req.catalog_product_id.is_(None), req.catalog_product_id.in_(product_ids)),
+    ).order_by(req.id)).mappings().all()
     matched = {}
-    for row in rows:
-        if row.assignment_role is None or role_name(row.assignment_role) == role_name(role):
-            key = row.name.casefold()
-            matched[key] = {"name": row.name, "service_id": service_id, "certificate": row.certificate_required or
+    for row in (*rows, *additional):
+        scoped_role = row["assignment_role"]
+        if scoped_role in (None, "semua") or role_name(scoped_role) == role_name(role):
+            key = row["name"].casefold()
+            matched[key] = {"name": row["name"], "service_id": service_id, "certificate": row["certificate_required"] or
                            matched.get(key, {}).get("certificate", False)}
     return matched
 
+
+def assignment_requirements(conn, order_id, service_id, work_type_id, catalog_product_id, role, *, assigned_product=None):
+    if assigned_product is None:
+        products, _ = product_scope(conn, service_id, catalog_product_id, order_id=order_id)
+    else:
+        product_id, name = assigned_product
+        products, _ = product_scope(conn, service_id, product_id, names=() if product_id else (name,))
+    return requirements_for(conn, service_id, work_type_id, [product["id"] for product in products],
+                            role, order_requirements(conn, order_id))
 
 def evaluate_competence(requirements, records, start, end):
     if not requirements:
@@ -397,20 +473,23 @@ def active_people(conn):
     return conn.execute(select(e.id, e.name, e.workload_capacity).where(e.archived.is_(False), visible(s.employee)).order_by(e.name, e.id)).mappings().all()
 
 
-def experience(history, service_id, work_type_id, product):
+def experience(history, service_id, work_type_id, products):
     count = 0
     relevance = ZERO
     product_fit = "Belum ada riwayat"
-    group = (product["group_name"] or "").strip().casefold() if product else ""
+    catalog = [(product["id"], product["name"].strip().casefold(), (product["group_name"] or "").strip().casefold())
+               for product in products]
     fits = {"Belum ada riwayat": 0, "Tidak sesuai": 1, "Sebagian": 2, "Sesuai": 3}
     for row in history:
         same_service = row["service_id"] == service_id
         job = Decimal(1) if same_service and (not work_type_id or row["work_type_id"] == work_type_id) else Decimal("0.5") if same_service else ZERO
-        if product:
-            exact = product["id"] in row["product_ids"]
-            similar = bool(group and group in row["product_groups"])
-            matched = Decimal(1) if exact else Decimal("0.5") if similar else ZERO
-            fit = "Sesuai" if exact else "Sebagian" if similar or same_service else "Tidak sesuai"
+        if catalog:
+            known_names = {name.strip().casefold() for name in row["products"]} if same_service else set()
+            matches = [Decimal(1) if ident in row["product_ids"] or name in known_names else
+                       Decimal("0.5") if group and group in row["product_groups"] else ZERO
+                       for ident, name, group in catalog]
+            matched = sum(matches, ZERO) / len(matches)
+            fit = "Sesuai" if matched == 1 else "Sebagian" if matched or same_service else "Tidak sesuai"
             value = (job + matched) / 2
         else:
             fit = "Sesuai" if same_service else "Tidak sesuai"
@@ -434,15 +513,24 @@ class RecommendationRequest(BaseModel):
     received_on: date | None = None
     target_on: date | None = None
     team: list[dict] = Field(default_factory=list, max_length=200)
+    competency_requirements: list[dict] | None = Field(default=None, max_length=50)
+    product_names: list[str] = Field(default_factory=list, max_length=200)
 
 
 @router.post("/recommendations")
 def recommendations(request: RecommendationRequest, conn=Depends(connection), user=Depends(current_user)):
     allowed(s.RESOURCES["orders"], user, write=True)
     one(conn, s.service, request.service_id)
-    selected_catalog = validate_catalog(conn, request.service_id, request.work_type_id, request.catalog_product_id)
+    validate_catalog(conn, request.service_id, request.work_type_id, request.catalog_product_id)
     if request.order_id and one(conn, s.order, request.order_id)["service_id"] != request.service_id:
         fail("Layanan harus sesuai dengan order yang diedit.")
+    names = [parse_field(s.f("name", "Nama produk", required=True), name) for name in request.product_names]
+    products, unmapped = product_scope(conn, request.service_id, request.catalog_product_id,
+                                       order_id=request.order_id, names=names)
+    product_ids = [row["id"] for row in products]
+    additional = parse_order_requirements(request.competency_requirements) if request.competency_requirements is not None else (
+        order_requirements(conn, request.order_id) if request.order_id else []
+    )
     if request.complexity and request.complexity not in LEVEL_FIELDS:
         fail("Pilih tingkat kompleksitas yang valid.")
     cfg = policy(conn)
@@ -466,9 +554,10 @@ def recommendations(request: RecommendationRequest, conn=Depends(connection), us
             if ident not in members:
                 members[ident].append({"contribution": None})
     projection = allocate(order_weight(request.complexity, cfg), members, cfg)
-    by_role = {}
+    by_role, required_by_role = {}, {}
     for role in s.TEAM_ROLES:
-        requirement = requirements_for(conn, request.service_id, request.work_type_id, request.catalog_product_id, role)
+        requirement = requirements_for(conn, request.service_id, request.work_type_id, product_ids, role, additional)
+        required_by_role[role] = list(requirement.values())
         choices = []
         for person in people:
             ident = person["id"]
@@ -479,17 +568,18 @@ def recommendations(request: RecommendationRequest, conn=Depends(connection), us
             load = load_level(weight, capacity, cfg)
             pending = weight + projection.get(ident, ZERO)
             projected = load_level(pending, capacity, cfg)
-            count, equivalent, fit = experience(past, request.service_id, request.work_type_id, selected_catalog.get("produk"))
+            load_recorded = bool(rows[ident]) or actual.get(ident, {}).get("actual_fte") is not None
+            count, equivalent, fit = experience(past, request.service_id, request.work_type_id, products)
             exp_score = min(HUNDRED, HUNDRED * equivalent / cfg["experience_target"])
             skill = evaluate_competence(requirement, skills.get(ident, []), start, end)
             high = (load["status"] == "Tinggi" or (ident in projection and projected["status"] == "Tinggi"))
-            priority = not high and skill["status"] == "sesuai"
-            base = None if skill["score"] is None else (
+            priority = load_recorded and not high and not unmapped and skill["status"] == "sesuai"
+            base = None if skill["score"] is None or not load_recorded else (
                 load["availability"] * cfg["availability_weight"] + exp_score * cfg["experience_weight"]
                 + skill["score"] * cfg["competence_weight"]
             ) / HUNDRED
             score = None if base is None else (base if priority else min(base, Decimal(49))).quantize(Decimal("0.01"))
-            reasons = [f"Workload {load['status'].lower()}."]
+            reasons = [f"Workload {load['status'].lower()}."] if load_recorded else []
             if count:
                 reasons.append(f"{count} order selesai yang relevan.")
             if fit == "Sesuai":
@@ -497,6 +587,8 @@ def recommendations(request: RecommendationRequest, conn=Depends(connection), us
             if skill["matched"]:
                 reasons.append(f"{len(skill['matched'])} syarat kompetensi terverifikasi.")
             warnings = []
+            if not load_recorded:
+                warnings.append("Belum ada riwayat beban penugasan personel.")
             if high:
                 warnings.append("Workload tinggi saat ini atau setelah penugasan yang dipilih.")
             if skill["status"] != "sesuai":
@@ -506,7 +598,7 @@ def recommendations(request: RecommendationRequest, conn=Depends(connection), us
                 "actual_fte": actual.get(ident, {}).get("actual_fte"),
                 "worked_orders": actual.get(ident, {}).get("order_count"),
                 "incomplete_orders": actual.get(ident, {}).get("incomplete_orders"),
-                "load": load, "projected_weight": pending, "projected_status": projected["status"],
+                "load": load, "load_recorded": load_recorded, "projected_weight": pending, "projected_status": projected["status"],
                 "experience": count, "experience_score": exp_score, "product_fit": fit, "competence": skill,
                 "score": score, "base_score": base, "priority": "Prioritas utama" if priority else "Alternatif",
                 "reasons": reasons, "warnings": warnings,
@@ -514,7 +606,8 @@ def recommendations(request: RecommendationRequest, conn=Depends(connection), us
         choices.sort(key=lambda row: (row["score"] is None, -(row["score"] or ZERO),
                                       row["active_weight"], -row["experience"], row["name"].casefold(), row["id"]))
         by_role[role] = choices
-    return as_json({"roles": by_role, "allow_dual_role": cfg["allow_dual_role"], "allocation": cfg["allocation"],
+    return as_json({"roles": by_role, "requirements": required_by_role, "unmapped_products": unmapped,
+                    "allow_dual_role": cfg["allow_dual_role"], "allocation": cfg["allocation"],
                     "order_weight": order_weight(request.complexity, cfg),
                     "weights": {key: cfg[key + "_weight"] for key in ("availability", "experience", "competence")}})
 

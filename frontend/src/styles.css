@@ -328,7 +328,28 @@ label.field i { font-style: normal; color: #b23737; }
 .inline-summary.stack { display: grid; align-items: start; }
 .action-panel { padding: 11px; border: 1px solid #dce7f3; border-radius: 9px; background: #f8fafd; }
 .action-panel p { color: var(--ink-soft); font-size: 12px; }
-.order-team { border: 1px solid var(--line); border-radius: 10px; }
+.order-team { border: 1px solid var(--line); border-radius: var(--radius); }
+.order-requirement, .candidate-metrics { display: grid; align-items: end; gap: 10px; }
+.order-requirement { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) auto auto; }
+.order-requirement-check { display: flex; align-items: center; gap: 7px; min-height: 41px; font-size: 12px; }
+.order-requirement-check input.check { margin: 0; }
+.selected-team, .candidate-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px;
+}
+.candidate-card {
+  padding: 14px; display: grid; align-content: start; gap: 10px;
+  background: linear-gradient(145deg, #f1f6ff, var(--white) 65%);
+}
+.candidate-selected { border-color: #7cbcae; background: linear-gradient(145deg, var(--teal-soft), var(--white) 75%); }
+.candidate-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.candidate-metrics dt { font-size: 11px; color: var(--ink-soft); }
+.candidate-metrics dd { margin-top: 3px; color: var(--ink); font-size: 12px; font-weight: 680; }
+.candidate-metrics .personnel-load { margin-top: 4px; }
+.order-matching-rules summary { color: var(--blue-dark); cursor: pointer; font-weight: 670; }
+@media (max-width: 590px) {
+  .order-requirement { grid-template-columns: minmax(0, 1fr) auto; }
+  .order-requirement > .field { grid-column: 1 / -1; }
+}
 .personnel-row-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .personnel-load { border-radius: 999px; font-size: 11px; padding: 4px 8px; white-space: nowrap; font-weight: 700; display: inline-block; }
 .personnel-load.rendah { background: #e5f6ee; color: #116248; }

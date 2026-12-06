@@ -67,6 +67,69 @@ def test_ranking_relevance_competence_capacity_and_missing_data(client):
     assert not any(row["active_orders"] for row in people(client).values() if row["id"] != high["id"])
 
 
+def test_order_requirements_use_all_catalog_products_and_gate_st(client):
+    refs = master(client)
+    service_id = refs[1]
+    person = create(client, "employees", name="Personel syarat order")
+    hand = create(client, "work_catalog", service_id=service_id, kind="produk", name="Katup A")
+    create(client, "work_catalog", service_id=service_id, kind="produk", name="Katup B")
+    other = create(client, "work_catalog", service_id=service_id, kind="produk", name="Katup C")
+    create(client, "service_requirements", service_id=service_id, catalog_product_id=other["id"],
+           assignment_role="PIC", name="Uji katup C", certificate_required=False)
+    create(client, "competencies", employee_id=person["id"], name="Uji katup C", issued_on="2020-01-01")
+    done = order(client, refs, "hist-syarat", team=[member(person)], products=[{"name": "Katup A"}])
+    edit(client, "orders", done, status="selesai")
+    single_product = recommendations(client, service_id, catalog_product_id=hand["id"])
+    assert single_product["roles"]["PIC"][0]["product_fit"] == "Sesuai"
+    extra = {"name": "Verifikasi lokasi", "assignment_role": "PIC", "certificate_required": False}
+    work = order(client, refs, "syarat", catalog_product_id=hand["id"],
+                 products=[{"name": "Katup B"}, {"name": "Katup C"}], competency_requirements=[extra])
+    detail = ok(client.get(f"{R}orders/{work['id']}"))
+    assert detail["competency_requirements"] == [extra]
+    ranking = recommendations(client, service_id, order_id=work["id"], catalog_product_id=hand["id"])
+    assert not ranking["unmapped_products"]
+    assert {item["name"] for item in ranking["requirements"]["PIC"]} == {"Verifikasi lokasi", "Uji katup C"}
+    assert not ranking["requirements"]["Assessor"]
+    assert ranking["roles"]["PIC"][0]["competence"]["missing"] == ["Verifikasi lokasi"]
+    assert ranking["roles"]["PIC"][0]["product_fit"] == "Sebagian"
+    unmatched = recommendations(client, service_id, catalog_product_id=other["id"], product_names=["Katup baru"])
+    assert unmatched["unmapped_products"] == ["Katup baru"]
+    assert unmatched["roles"]["PIC"][0]["priority"] == "Alternatif"
+
+    st = create(client, "assignments", order_id=work["id"], employee_id=person["id"], assignment_role="PIC",
+                start_on="2026-06-01", end_on="2026-06-02")
+    assert client.post(f"{R}assignments/{st['id']}/actions/approve", json={"version": st["version"]}).status_code == 409
+    work = edit(client, "orders", work, competency_requirements=[])
+    assert ok(client.get(f"{R}orders/{work['id']}"))["competency_requirements"] == []
+    assert action(client, "assignments", st, "approve")["status"] == "disetujui"
+    rejected = client.patch(f"{R}orders/{work['id']}", json={
+        "version": work["version"], "competency_requirements": [extra, dict(extra, name="verifikasi lokasi")],
+    })
+    assert rejected.status_code == 422
+
+    period = {"from": "2026-06-01", "to": "2026-06-02"}
+    assert ok(client.get("/api/intelligence/capacity", params=period))["coverage"]["matched"] == 1
+    edit(client, "orders", work, competency_requirements=[extra])
+    assert ok(client.get("/api/intelligence/capacity", params=period))["coverage"]["matched"] == 0
+
+
+def test_siinas_order_lookup_and_creation_exclude_non_tkdn(client):
+    tkdn = master(client, "PIK-TKDN")
+    other = master(client, "INSPEKSI-QA", uses_siinas=False)
+    permitted = order(client, tkdn, "tkdn")
+    ordinary = order(client, other, "non-tkdn")
+    assert ok(client.get(f"/api/orders/{permitted['id']}/context"))["uses_siinas"]
+    assert not ok(client.get(f"{R}orders/{ordinary['id']}"))["uses_siinas"]
+    assert [item["id"] for item in ok(client.get(R + "applications/lookup/order_id"))] == [permitted["id"]]
+    assert client.post(R + "applications", json={
+        "order_id": ordinary["id"], "number": "QA-SIINAS", "regulator_status": "Masuk",
+    }).status_code == 422
+    create(client, "applications", order_id=permitted["id"], number="QA-SIINAS", regulator_status="Masuk")
+    assert client.post(R + "services", json={
+        "code": "QA-NON-TKDN", "name": "Uji biasa", "portfolio_id": other[0], "requires_application": True,
+    }).status_code == 422
+
+
 def test_team_lifecycle_st_dedup_and_compatible_pic(client):
     refs = master(client)
     p1, p2, a1, a2, replacement = [create(client, "employees", name=f"Personel tim {i}") for i in range(5)]

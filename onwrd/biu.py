@@ -1,4 +1,6 @@
-from sqlalchemy import String, and_, case, cast, exists, func, or_, select
+from sqlalchemy import Date, String, and_, case, cast, exists, func, or_, select
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 from . import schema as s
 from .common import new_id
@@ -85,9 +87,26 @@ def invoice_issued(order=s.order.c):
     return or_(formal_invoice, positive_ledger)
 
 
+class JakartaDate(FunctionElement):
+    type = Date()
+    inherit_cache = True
+
+
+@compiles(JakartaDate, "postgresql")
+def _postgres_jakarta_date(element, compiler, **kwargs):
+    stamp, = element.clauses
+    return compiler.process(func.date(func.timezone("Asia/Jakarta", stamp)), **kwargs)
+
+
+@compiles(JakartaDate, "sqlite")
+def _sqlite_jakarta_date(element, compiler, **kwargs):
+    stamp, = element.clauses
+    return compiler.process(func.date(stamp, "+07:00"), **kwargs)
+
+
 def order_period(order=s.order.c):
     return func.coalesce(order.received_on, order.source_seen_on, order.erp_registered_on,
-                         case((order.draft_no.is_not(None), func.date(order.created_at))))
+                         case((order.draft_no.is_not(None), JakartaDate(order.created_at))))
 
 
 def order_number(order=s.order.c):

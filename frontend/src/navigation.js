@@ -11,6 +11,7 @@ export const groups = [
   ] },
   { name: "Order Pekerjaan", pages: [
     ["orders", "Daftar Order & Buat Order", ClipboardList, "orders", "Kelola draf, nomor ERP, layanan, pelanggan, dan produk."],
+    ["order-commercial", "Input Pelanggan & Peluang", Building2, "customers", "Catat perusahaan, kontak, peluang, dan SPH sebelum atau selama pembukaan order."],
     ["assignments", "Tim & Surat Tugas", BriefcaseBusiness, "assignments", "Pilih personel, catat Surat Tugas, dan lihat jadwal pekerjaan."],
     ["tracking", "Progres Pekerjaan", ListTodo, "project_stages", "Perbarui tahapan pekerjaan, pantau tenggat, dan tindak lanjuti kendala."],
     ["certificates", "Sertifikat / Hasil Pekerjaan", BadgeCheck, "certificates", "Lihat dokumen hasil, tanggal terbit, dan masa berlaku."],
@@ -27,7 +28,7 @@ export const groups = [
   ] },
   { name: "Pelanggan & Peluang", pages: [
     ["customers", "Pelanggan & Kontak", Building2, "customers", "Telusuri profil, kontak, dan histori order pelanggan."],
-    ["prospects", "Pipeline & SPH", BriefcaseBusiness, "prospects", "Kelola peluang, penawaran, tindak lanjut, dan resertifikasi."],
+    ["prospects", "Pipeline & SPH", BriefcaseBusiness, "prospects", "Tinjau peluang, penawaran, tindak lanjut, dan resertifikasi."],
   ] },
   { name: "Laporan", pages: [
     ["reports", "Laporan", FileChartColumnIncreasing, "orders", "Tinjau dan unduh laporan operasional, personel, dan keuangan."],
@@ -65,6 +66,12 @@ export const tabsFor = {
   customers: [["customers", "Perusahaan"], ["contacts", "Kontak"], ["customer_360", "Profil & histori"], ["customer_sites", "Lokasi"],
     ["account_plans", "Pengembangan akun"], ["customer_analytics", "Analitik pelanggan"], ["service_matrix", "Matriks jasa"], ["customer_service_reviews", "Review kelayakan"], ["market_map", "Peta pasar"], ["identity_review", "Kandidat duplikasi"], ["customer_identity_reviews", "Review identitas"]],
   prospects: [["prospects", "Peluang"], ["quotations", "SPH"], ["followups", "Tindak lanjut"], ["certificate_calendar", "Resertifikasi"]],
+  "order-commercial": [
+    ["customers", "Perusahaan"], ["contacts", "Kontak"], ["customer_sites", "Lokasi"],
+    ["prospects", "Peluang"], ["quotations", "SPH"], ["followups", "Tindak lanjut"],
+    ["certificate_calendar", "Resertifikasi"], ["account_plans", "Pengembangan akun"],
+    ["customer_service_reviews", "Review kelayakan"], ["customer_identity_reviews", "Review identitas"],
+  ],
   master: [
     ["services", "Jasa"], ["subportfolios", "Subportofolio"], ["portfolios", "Portofolio"], ["org_units", "Unit organisasi"],
     ["workflows", "Workflow"], ["workflow_steps", "Tahapan & SLA"], ["document_templates", "Checklist dokumen"],
@@ -99,6 +106,7 @@ export function visibleGroup(group, resources, role) {
     if (page === "reports") return Boolean(resources.orders) && ["admin", "manager", "coordinator", "finance"].includes(role);
     if (["master", "standards", "audit", "imports"].includes(page)) return role === "admin" && Boolean(resources[source]);
     if (page === "dashboard") return true;
+    if (page === "order-commercial") return tabsFor[page].some(([key]) => resources[key]?.writable);
     return Boolean(resources[source]) || (page !== "order-finance" && tabsFor[page]?.some(([key]) => resources[key]));
   });
 }

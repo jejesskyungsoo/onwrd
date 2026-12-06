@@ -12,8 +12,11 @@ from .config import settings
 from .db import connection, transaction
 from .import_catalog import IMPORT_KEYS, UPDATE_ONLY, import_fields
 from .finance import validate_finance
-from .operations import generate_documents, generate_stages, order_setup, register_open_step, require_draft_workflow, validate_ops
-from .personnel import is_order_pic, order_team_change, order_team_rows, save_order_team, validate_policy
+from .operations import generate_documents, generate_stages, order_setup, register_open_step, require_draft_workflow, order_uses_siinas, siinas_service_ids, validate_ops
+from .personnel import (
+    OPEN, is_order_pic, order_requirements, order_team_change, order_team_rows, parse_order_requirements,
+    save_order_requirements, save_order_team, validate_policy,
+)
 
 router = APIRouter(prefix="/records", tags=["records"])
 from .biu import EVIDENCE_KINDS, biu_portfolio_ids, evidence_for_biu, order_number, order_period, progress_state, result_order_id
@@ -124,9 +127,10 @@ def create(conn, r, data, actor):
     table = r.table
     if table.name in {"project_stages", "workload_reference", "fte_observations", "workload_policy", "action_items", "intelligence_settings"}:
         fail("Record ini tersedia melalui workflow, sumber data, atau konfigurasi bawaan.", 409)
-    team, products = None, []
+    team, products, requirements = None, [], []
     if table is s.order:
         data, team = order_team_change(conn, data)
+        requirements = parse_order_requirements(data.pop("competency_requirements", []))
         products = data.pop("products", [])
         if not isinstance(products, list) or len(products) > 200 or any(not isinstance(item, dict) for item in products):
             fail("Gunakan daftar maksimal 200 produk per order.")
@@ -144,6 +148,8 @@ def create(conn, r, data, actor):
             conn.execute(table.update().where(table.c.id == row_id).values(draft_no=f"DRAFT-{row_id:06d}"))
         if team:
             save_order_team(conn, row_id, team, actor)
+        if requirements:
+            save_order_requirements(conn, row_id, requirements, actor)
         generate_stages(conn, row_id, changes)
         for item in products:
             create(conn, s.RESOURCES["products"], dict(item, order_id=row_id), actor)
@@ -296,7 +302,7 @@ def lookup(name: str, field: str, q: str = "", id: int | None = None,
            catalog_service: int | None = Query(None, ge=1), catalog_kind: str | None = None,
            catalog_order: int | None = Query(None, ge=1),
            portfolio_id: int | None = Query(None, ge=1), subportfolio_id: int | None = Query(None, ge=1),
-           customer_id: int | None = Query(None, ge=1),
+           customer_id: int | None = Query(None, ge=1), order_id: int | None = Query(None, ge=1),
            conn=Depends(connection), user=Depends(current_user)):
     resource = resource_for(name, user)
     fk = next((f for f in resource.fields if f.name == field and f.ref and f.visible), None)
@@ -314,9 +320,13 @@ def lookup(name: str, field: str, q: str = "", id: int | None = None,
         query = query.where(table.c.subportfolio_id == subportfolio_id)
     if customer_id and table is s.customer_site:
         query = query.where(table.c.customer_id == customer_id)
+    if order_id and table is s.application:
+        query = query.where(table.c.order_id == order_id)
     if id is not None:
         query = query.where(table.c.id == id)
     else:
+        if name == "applications" and table is s.order:
+            query = query.where(table.c.service_id.in_(siinas_service_ids()))
         if linked.archive:
             query = query.where(table.c.archived.is_(False))
         if q.strip():
@@ -355,8 +365,11 @@ def detail(name: str, record_id: int, user=Depends(current_user), conn=Depends(c
     if r.table is s.certificate and row["order_id"] is None and row["product_id"]:
         row = dict(row, order_id=conn.scalar(select(result_order_id()).where(s.certificate.c.id == record_id)))
     result = {"item": serialize(r, row), "labels": find_labels(conn, r, [row])}
-    if r.table is s.order and can_access(r, user, True):
-        result["team"] = as_json(order_team_rows(conn, row))
+    if r.table is s.order:
+        result["uses_siinas"] = order_uses_siinas(conn, row)
+        result["competency_requirements"] = order_requirements(conn, record_id)
+        if can_access(r, user, True):
+            result["team"] = as_json(order_team_rows(conn, row))
     return result
 
 
@@ -370,14 +383,20 @@ def create_record(name: str, data: dict = Body(), user=Depends(current_user)):
 
 def change_record(conn, r, row, data, actor, actor_id=None):
     table, record_id = r.table, row["id"]
-    team = None
+    team = requirements = None
     if table is s.order:
         data, team = order_team_change(conn, data, row)
+        if "competency_requirements" in data:
+            proposed = parse_order_requirements(data.pop("competency_requirements"))
+            if proposed != order_requirements(conn, record_id):
+                requirements = proposed
     draft, changes = prepare(r, data, row)
+    if requirements is not None and (row["status"] not in OPEN or draft["status"] not in OPEN):
+        fail("Syarat kompetensi hanya dapat diubah pada order baru atau berjalan.", 409)
     if table is s.order and not row["erp_no"] and draft.get("erp_no"):
         changes["erp_registered_on"] = local_today()
     validate(conn, r, draft, changes, row)
-    if not changes and team is None:
+    if not changes and team is None and requirements is None:
         return row
     if table is s.users:
         one(conn, s.users, actor_id, lock=True)
@@ -394,6 +413,8 @@ def change_record(conn, r, row, data, actor, actor_id=None):
             detail={"draft_no": row["draft_no"], "erp_no": result["erp_no"]})
     if team is not None:
         save_order_team(conn, record_id, team, actor)
+    if requirements is not None:
+        save_order_requirements(conn, record_id, requirements, actor)
     if table is s.pad:
         pad_history(conn, result, actor)
     log(conn, actor, "edit", table.name, record_id, detail={"columns": sorted(set(changes) - {"password_hash"})})

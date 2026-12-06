@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 
 const real = Boolean(process.env.ONWRD_UI_REAL_URL);
 const sections = {
-  "Order Pekerjaan": ["Daftar Order & Buat Order", "Tim & Surat Tugas", "Progres Pekerjaan", "Sertifikat / Hasil Pekerjaan", "Ringkasan Keuangan Order"],
+  "Order Pekerjaan": ["Daftar Order & Buat Order", "Input Pelanggan & Peluang", "Tim & Surat Tugas", "Progres Pekerjaan", "Sertifikat / Hasil Pekerjaan", "Ringkasan Keuangan Order"],
   "Personel & Workload": ["Data Personel", "Kompetensi & Brevet", "Beban Kerja & FTE"],
   Keuangan: ["Invoice & Pembayaran", "Pendapatan & RKAP"],
   "Pelanggan & Peluang": ["Pelanggan & Kontak", "Pipeline & SPH"],
@@ -31,7 +31,7 @@ async function login(page) {
   await expect(page.getByRole("heading", { name: "Ringkasan Cabang" })).toBeVisible({ timeout: 15000 });
 }
 
-test("login, all 19 workbook menu routes, and API/console errors", async ({ page }) => {
+test("login, all 20 menu routes, and API/console errors", async ({ page }) => {
   test.setTimeout(90000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -42,7 +42,7 @@ test("login, all 19 workbook menu routes, and API/console errors", async ({ page
   await expect(nav.getByRole("button")).toHaveCount(5);
   await expect(nav.getByRole("link")).toHaveCount(2);
   const names = ["Dashboard", ...Object.values(sections).flat(), "Laporan"];
-  expect(names).toHaveLength(19);
+  expect(names).toHaveLength(20);
   for (const name of names) {
     await openMenu(page, name);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText({ Dashboard: "Ringkasan Cabang", "Laporan": "Laporan" }[name] || name);
@@ -56,10 +56,10 @@ test("login, all 19 workbook menu routes, and API/console errors", async ({ page
   await expect(page.getByRole("heading", { name: "Masuk ke ONWRD" })).toBeVisible();
 });
 
-test("customer form, search, detail, editing, and Excel export", async ({ page }) => {
+test("commercial input updates the read-only customer and pipeline menus", async ({ page }) => {
   test.skip(real, "Test data belongs in the disposable browser database.");
   await login(page);
-  await openMenu(page, "Pelanggan & Kontak");
+  await openMenu(page, "Input Pelanggan & Peluang");
   await page.getByRole("button", { name: "Tambah", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Nama pelanggan").fill("Pelanggan Browser QA");
@@ -71,11 +71,24 @@ test("customer form, search, detail, editing, and Excel export", async ({ page }
   await dialog.getByRole("button", { name: "Simpan", exact: true }).click();
   await expect(dialog.getByText("Semarang", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "Tutup", exact: true }).click();
+  await openMenu(page, "Pelanggan & Kontak");
+  await expect(page.getByRole("button", { name: "Tambah", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Upload Excel" })).toHaveCount(0);
   await page.getByRole("textbox", { name: "Cari record" }).fill("Browser QA");
-  await expect(page.getByRole("table").getByText("Pelanggan Browser QA")).toBeVisible();
+  const customerRow = page.getByRole("row", { name: /Pelanggan Browser QA/ });
+  await expect(customerRow).toBeVisible();
+  await customerRow.getByRole("button").click();
+  await expect(dialog.getByText("Semarang", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Edit record" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Tutup", exact: true }).click();
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("link", { name: "Ekspor Excel", exact: true }).click();
   expect((await downloadPromise).suggestedFilename()).toBe("ONWRD-customers.xlsx");
+  await openMenu(page, "Pipeline & SPH");
+  await expect(page.getByRole("button", { name: "Tambah", exact: true })).toHaveCount(0);
+  await openMenu(page, "Input Pelanggan & Peluang");
+  await page.getByRole("link", { name: "Peluang", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Tambah", exact: true })).toBeVisible();
 });
 
 test("mobile layout and navigation", async ({ page }) => {
@@ -126,14 +139,19 @@ test("new order recommends personnel and saves two PICs and two Assessors", asyn
   };
   const res = await page.request.get("/api/records/portfolios?f_code=PIK");
   const portfolio = (await res.json()).items[0].id;
-  const service = await create("services", { code: "QA-TEAM", name: "Layanan QA tim", portfolio_id: portfolio, requires_application: true });
-  await create("customers", { name: "Pelanggan QA tim" });
+  const service = await create("services", { code: "QA-TEAM", name: "Layanan QA tim", portfolio_id: portfolio, requires_application: false });
+  const customer = await create("customers", { name: "Pelanggan QA tim" });
   const one = await create("employees", { name: "Personel tim Alfa" });
   const catalogue = await create("work_catalog", { service_id: service.id, kind: "produk", name: "Motor QA tim" });
   for (const name of ["Bravo", "Charlie", "Delta"]) await create("employees", { name: "Personel tim " + name });
   await create("competencies", { employee_id: one.id, name: "Inspeksi QA", issued_on: "2021-01-01" });
   await create("service_requirements", { service_id: service.id, catalog_product_id: catalogue.id, name: "Inspeksi QA",
     assignment_role: "PIC", certificate_required: false });
+  const tracked = await create("orders", { title: "Riwayat beban tim", customer_id: customer.id, service_id: service.id,
+    portfolio_id: portfolio, team: [{ employee_id: one.id, role: "PIC" }] });
+  expect((await page.request.patch("/api/records/orders/" + tracked.id, {
+    data: { version: tracked.version, status: "batal" },
+  })).ok()).toBeTruthy();
 
   await openMenu(page, "Daftar Order & Buat Order");
   await page.getByRole("button", { name: "Buat order", exact: true }).click();
@@ -148,20 +166,31 @@ test("new order recommends personnel and saves two PICs and two Assessors", asyn
   await choose("Portofolio", "PIK");
   await choose("Layanan", "Layanan QA tim");
   await choose("Produk katalog", "Motor QA tim");
-  const candidate = dialog.getByRole("row", { name: /Personel tim Alfa/ });
+  await expect(dialog.getByLabel("Kompleksitas")).toHaveCount(0);
+  await expect(dialog.getByLabel("Dokumen siap unggah SIINas")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Tambah jenis pekerjaan baru", exact: true }).click();
+  await dialog.getByLabel("Nama jenis pekerjaan baru", { exact: true }).fill("Inspeksi pompa QA");
+  await dialog.getByRole("button", { name: "Simpan jenis pekerjaan", exact: true }).click();
+  await expect(dialog.getByRole("combobox", { name: "Jenis pekerjaan", exact: true })).toHaveValue("Inspeksi pompa QA");
+  const candidate = dialog.getByRole("article", { name: "Personel tim Alfa", exact: true });
   await expect(candidate.getByText("Prioritas utama", { exact: true })).toBeVisible();
   await candidate.getByRole("button", { name: "Pilih Personel tim Alfa sebagai PIC" }).click();
-  await dialog.getByRole("button", { name: "Tambah PIC" }).click();
-  await choose("Personel PIC", "Personel tim Bravo", 1);
+  await dialog.getByRole("button", { name: "Pilih Personel tim Bravo sebagai PIC" }).click();
   await dialog.getByRole("button", { name: "Tambah Assessor" }).click();
-  await choose("Personel Assessor", "Personel tim Charlie");
-  await dialog.getByRole("button", { name: "Tambah Assessor" }).click();
-  await choose("Personel Assessor", "Personel tim Delta", 1);
-  await dialog.getByRole("button", { name: "Tambah Assessor" }).click();
+  await dialog.getByRole("button", { name: "Pilih Personel tim Charlie sebagai Assessor" }).click();
+  await dialog.getByRole("button", { name: "Pilih Personel tim Delta sebagai Assessor" }).click();
   await dialog.getByRole("button", { name: "Hapus Assessor" }).last().click();
+  await dialog.getByRole("button", { name: "Pilih Personel tim Delta sebagai Assessor" }).click();
+  await expect(dialog.getByRole("combobox", { name: /Personel PIC|Personel Assessor/ })).toHaveCount(0);
+  await expect(dialog.getByLabel(/Alasan pemilihan/)).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Tambah kompetensi", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "Kompetensi 1", exact: false }).fill("Kaji dokumen QA");
+  await dialog.getByLabel("Berlaku untuk 1").selectOption("Assessor");
   await expect(dialog.getByText(/Setelah disimpan · 0,5 poin/)).toHaveCount(4);
   await dialog.getByRole("button", { name: "Simpan", exact: true }).click();
   await expect(dialog.getByText("Personel tim Delta · Assessor", { exact: false })).toBeVisible();
+  await expect(dialog.getByText("Kaji dokumen QA · Assessor", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("link", { name: /Permohonan SIINas/ })).toHaveCount(0);
   await dialog.getByRole("button", { name: "Tutup", exact: true }).click();
   await openMenu(page, "Beban Kerja & FTE");
   await expect(page.getByRole("heading", { name: "FTE aktual dan pekerjaan personel" })).toBeVisible();
@@ -212,7 +241,7 @@ test("create a draft, register the same order in ERP, and follow progress", asyn
   await dialog.getByRole("textbox", { name: "Pekerjaan", exact: true }).fill("Inspeksi draf QA");
   await dialog.getByLabel("Alamat perusahaan").fill("Kantor QA");
   await dialog.getByLabel("Lokasi proyek").fill("Pabrik QA");
-  await dialog.getByRole("button", { name: "Tambah produk" }).click();
+  await dialog.getByRole("button", { name: "Tambah produk", exact: true }).click();
   await dialog.getByRole("textbox", { name: /Jenis produk 1/ }).fill("Peralatan QA");
   await dialog.getByRole("button", { name: "Simpan", exact: true }).click();
   await expect(dialog.getByText("Draf ERP", { exact: true }).first()).toBeVisible();

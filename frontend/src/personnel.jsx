@@ -13,6 +13,7 @@ export function teamPayload(team) {
 
 export function catalogFilters(field, values) {
   if (field === "site_id") return { customer_id: values.customer_id };
+  if (field === "application_id") return { order_id: values.order_id };
   if (field === "service_id") return { portfolio_id: values.portfolio_id, subportfolio_id: values.subportfolio_id };
   if (field === "subportfolio_id") return { portfolio_id: values.portfolio_id };
   if (field === "work_type_id" || field === "catalog_product_id") {
@@ -25,14 +26,21 @@ function LoadBadge({ status }) {
   return <span className={"personnel-load " + status.toLowerCase()}>{status}</span>;
 }
 
-function useRecommendations(values, orderId, team) {
+export function requirementPayload(rows) {
+  return rows.map(row => ({
+    name: row.name.trim(), assignment_role: row.assignment_role,
+    certificate_required: row.certificate_required,
+  }));
+}
+
+function useRecommendations(values, orderId, team, requirements, products) {
   const payload = values.service_id ? JSON.stringify({
     service_id: Number(values.service_id), order_id: orderId || null,
     work_type_id: Number(values.work_type_id) || null, catalog_product_id: Number(values.catalog_product_id) || null,
     complexity: values.complexity || null, received_on: values.received_on || null, target_on: values.target_on || null,
-    team: teamPayload(team.filter(item => item.employee_id)).map(({ employee_id, role, contribution }) => ({
-      employee_id, role, contribution,
-    })),
+    competency_requirements: requirementPayload(requirements).filter(row => row.name),
+    product_names: products.map(name => name.trim()).filter(Boolean),
+    team: teamPayload(team),
   }) : "";
   const [result, setResult] = useState({ payload: "", data: null, error: "" });
   useEffect(() => {
@@ -48,110 +56,145 @@ function useRecommendations(values, orderId, team) {
   return result.payload === payload ? result : { data: null, error: "", loading: Boolean(payload) };
 }
 
-function CandidateTable({ candidates, role, onSelect }) {
-  const [search, setSearch] = useState("");
-  const [limit, setLimit] = useState(8);
-  const filtered = candidates.filter(row => row.name.toLocaleLowerCase("id").includes(search.toLocaleLowerCase("id").trim()));
+function RequirementFields({ requirements, onChange }) {
+  function update(index, values) {
+    onChange(requirements.map((row, i) => i === index ? { ...row, ...values } : row));
+  }
   return <div className="stack">
-    <Field label="Cari kandidat"><input value={search} onChange={event => { setSearch(event.target.value); setLimit(8); }} /></Field>
-    {!filtered.length ? <Empty title="Kandidat belum tersedia" /> :
-      <div className="table-scroll"><table className="data-table personnel-candidates">
-        <thead><tr>{["Personel", "Workload aktif", "Status", "Pengalaman relevan", "Produk / layanan", "Kompetensi", "Skor", "Pilihan"].map(label =>
-          <th key={label} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{filtered.slice(0, limit).map(person => <tr key={person.id}>
-          <td><strong>{person.name}</strong><small className="subline">{person.priority}</small>
-            <details className="personnel-explanation">
-              <summary>Rincian skor</summary>
-              <ul>{person.reasons.concat(person.warnings).map(reason => <li key={reason}>{reason}</li>)}</ul>
-              <small>Ketersediaan {number(person.load.availability)} · Pengalaman {number(person.experience_score)} · Kompetensi {number(person.competence.score)}</small>
-              {person.base_score !== null && Number(person.base_score) > Number(person.score) &&
-                <small className="subline">Skor dasar {number(person.base_score)} · Skor alternatif dibatasi.</small>}
-            </details>
-          </td>
-          <td>{number(person.active_orders)} order · {number(person.active_weight)} poin
-            <small className="subline">FTE aktual bulan ini {number(person.actual_fte)} · {number(person.worked_orders)} pekerjaan</small>
-          </td>
-          <td><LoadBadge status={person.load.status} /></td>
-          <td>{number(person.experience)} order selesai</td><td>{person.product_fit}</td>
-          <td>{person.competence.status}{person.competence.matched.length > 0 &&
-            <small className="subline">{person.competence.matched.join(", ")}</small>}</td>
-          <td><strong>{person.score === null ? "Belum tersedia" : number(person.score)}</strong></td>
-          <td><button type="button" className="button secondary" aria-label={"Pilih " + person.name + " sebagai " + role}
-            onClick={() => onSelect(person)}>Pilih</button></td>
-        </tr>)}</tbody>
-      </table></div>}
-    {filtered.length > limit && <div><button type="button" className="button secondary" onClick={() => setLimit(limit + 8)}>Tampilkan kandidat lain</button></div>}
+    <div className="personnel-row-heading">
+      <h3>Syarat kompetensi order</h3>
+      <button className="button secondary" type="button" disabled={requirements.length >= 50}
+        onClick={() => onChange([...requirements, { name: "", assignment_role: "semua", certificate_required: false }])}>
+        <Plus size={15} /> Tambah kompetensi
+      </button>
+    </div>
+    {requirements.map((row, index) => <div className="order-requirement" key={index}>
+      <Field label={"Kompetensi " + (index + 1)} required>
+        <input required maxLength={255} value={row.name} onChange={event => update(index, { name: event.target.value })} />
+      </Field>
+      <Field label={"Berlaku untuk " + (index + 1)}>
+        <select value={row.assignment_role} onChange={event => update(index, { assignment_role: event.target.value })}>
+          <option value="semua">PIC dan Assessor</option>
+          {roles.map(role => <option key={role}>{role}</option>)}
+        </select>
+      </Field>
+      <label className="order-requirement-check">
+        <input type="checkbox" className="check" checked={row.certificate_required}
+          onChange={event => update(index, { certificate_required: event.target.checked })} /> Sertifikat wajib
+      </label>
+      <button className="icon-button" type="button" aria-label={"Hapus kompetensi " + (index + 1)}
+        onClick={() => onChange(requirements.filter((_, i) => i !== index))}><X size={16} /></button>
+    </div>)}
   </div>;
 }
 
-export function OrderTeamEditor({ values, orderId, team, onChange }) {
-  const [role, setRole] = useState("PIC");
-  const [error, setError] = useState("");
-  const result = useRecommendations(values, orderId, team);
-  const report = result.data;
-  const warnings = report?.roles;
+function CandidateCards({ candidates, role, team, allowDualRole, onSelect, onRemove }) {
+  const [search, setSearch] = useState("");
+  const [limit, setLimit] = useState(6);
+  const filtered = candidates.filter(row => row.name.toLocaleLowerCase("id").includes(search.trim().toLocaleLowerCase("id")));
+  return <div className="stack">
+    <Field label="Cari kandidat"><input type="search" value={search} placeholder="Ketik nama personel"
+      onChange={event => { setSearch(event.target.value); setLimit(6); }} /></Field>
+    {!filtered.length ? <Empty title="Kandidat belum tersedia" /> : <div className="candidate-grid">
+      {filtered.slice(0, limit).map(person => {
+        const member = team.find(row => Number(row.employee_id) === person.id && row.role === role);
+        const locked = !allowDualRole && team.some(row => Number(row.employee_id) === person.id && row.role !== role);
+        return <article className={"card candidate-card" + (member ? " candidate-selected" : "")} key={person.id} aria-label={person.name}>
+          <div className="personnel-row-heading">
+            <h3>{person.name}</h3>
+            <span className={person.priority === "Prioritas utama" ? "tag tag-green" : "tag"}>
+              {person.score === null ? "Data belum lengkap" : person.priority}
+            </span>
+          </div>
+          <dl className="candidate-metrics">
+            <div><dt>Beban aktif</dt><dd>{person.load_recorded ? <>
+              {number(person.active_orders)} order · {number(person.active_weight)} poin <LoadBadge status={person.load.status} />
+            </> : "Belum tercatat"}</dd></div>
+            <div><dt>FTE aktual bulan ini</dt><dd>{person.actual_fte == null ? "Belum tercatat" : number(person.actual_fte)}</dd></div>
+            <div><dt>Pengalaman relevan</dt><dd>{number(person.experience)} order selesai</dd></div>
+            <div><dt>Produk / layanan</dt><dd>{person.product_fit}</dd></div>
+          </dl>
+          <p className="muted">Kompetensi {person.competence.status}{person.competence.matched.length > 0 &&
+            " · " + person.competence.matched.join(", ")}</p>
+          {(person.reasons.length > 0 || person.warnings.length > 0) && <details className="personnel-explanation">
+            <summary>Rincian kecocokan</summary>
+            <ul>{person.reasons.concat(person.warnings).map(reason => <li key={reason}>{reason}</li>)}</ul>
+          </details>}
+          <div className="personnel-row-heading">
+            <strong>{person.score === null ? "Skor belum tersedia" : number(person.score) + " / 100"}</strong>
+            {member ? <button type="button" className="button secondary" onClick={() => onRemove(member)}
+              aria-label={"Lepas " + person.name + " dari " + role}>Dipilih</button> :
+              <button type="button" className="button primary" disabled={locked}
+                aria-label={"Pilih " + person.name + " sebagai " + role} onClick={() => onSelect(person)}>
+                {locked ? "Dipilih pada peran lain" : "Pilih " + role}
+              </button>}
+          </div>
+        </article>;
+      })}
+    </div>}
+    {filtered.length > limit && <button type="button" className="button secondary" onClick={() => setLimit(limit + 6)}>Tampilkan kandidat lain</button>}
+  </div>;
+}
 
-  function setMember(index, changes, memberRole = team[index]?.role) {
-    const next = { localKey: crypto.randomUUID(), role: memberRole, ...team[index], ...changes };
-    if (next.employee_id && team.some((row, i) => i !== index && Number(row.employee_id) === Number(next.employee_id)
-      && (row.role === next.role || report?.allow_dual_role === false))) {
-      setError("Personel sudah dipilih untuk peran ini atau peran ganda belum diizinkan.");
-      return;
-    }
-    setError("");
-    onChange(index < team.length ? team.map((row, i) => i === index ? next : row) : [...team, next]);
-  }
+export function OrderTeamEditor({ values, orderId, team, onChange, requirements, onRequirementsChange, products }) {
+  const [role, setRole] = useState("PIC");
+  const result = useRecommendations(values, orderId, team, requirements, products);
+  const report = result.data;
 
   function choose(person) {
-    const slot = team.findIndex(row => row.role === role && !row.employee_id);
-    setMember(slot === -1 ? team.length : slot, { employee_id: String(person.id), name: person.name }, role);
+    if (team.some(member => Number(member.employee_id) === person.id &&
+      (member.role === role || !report.allow_dual_role))) return;
+    onChange([...team, { employee_id: String(person.id), name: person.name, role }]);
+  }
+
+  function remove(member) {
+    onChange(team.filter(row => row !== member));
   }
 
   return <section className="panel stack order-team" aria-label="Tim order">
-    <h3>Tim order</h3>
-    <div className="button-row">{roles.map(name => <button type="button" className="button secondary" key={name}
-      onClick={() => setMember(team.length, { employee_id: "", contribution: "", reason: "" }, name)}><Plus size={16} />Tambah {name}</button>)}</div>
-    {error && <Banner tone="error">{error}</Banner>}
-    {team.map((member, index) => {
-      const candidate = warnings?.[member.role]?.find(row => row.id === Number(member.employee_id));
-      return <div className="action-panel stack" key={member.localKey ?? index}>
-        <div className="personnel-row-heading"><strong>{member.role}{member.role === "PIC" &&
-          index === team.findIndex(row => row.role === "PIC" && row.employee_id) ? " utama" : ""}</strong>
-          <button type="button" className="icon-button" aria-label={"Hapus " + member.role}
-            onClick={() => { setError(""); onChange(team.filter((_, i) => i !== index)); }}><X size={16} /></button></div>
-        <div className="field-grid">
-          <Field label={"Personel " + member.role} required>
-            <Reference resource="assignments" field="employee_id" value={member.employee_id} initialLabel={member.name || undefined}
-              ariaLabel={"Personel " + member.role}
-              onChange={id => setMember(index, { employee_id: id, name: undefined })} />
-          </Field>
+    <RequirementFields requirements={requirements} onChange={onRequirementsChange} />
+    <div className="personnel-row-heading"><h3>Tim order</h3></div>
+    {team.length > 0 && <div className="selected-team">
+      {team.map((member, index) => {
+        const candidate = report?.roles[member.role]?.find(row => row.id === Number(member.employee_id));
+        return <div className="action-panel stack" key={member.employee_id + member.role}>
+          <div className="personnel-row-heading">
+            <div><strong>{member.name || candidate?.name || "#" + member.employee_id}</strong>
+              <small className="subline">{member.role}{member.role === "PIC" &&
+                index === team.findIndex(row => row.role === "PIC") ? " utama" : ""}</small></div>
+            <button type="button" className="icon-button" aria-label={"Hapus " + member.role} onClick={() => remove(member)}><X size={16} /></button>
+          </div>
           {report?.allocation === "kontribusi" &&
             <Field label="Kontribusi relatif"><input type="number" min="0.000001" step="any" value={member.contribution ?? ""}
-              onChange={event => setMember(index, { contribution: event.target.value })} /></Field>}
-          <Field label={"Alasan pemilihan " + member.role}><input maxLength={255} value={member.reason || ""}
-            onChange={event => setMember(index, { reason: event.target.value })} /></Field>
-        </div>
-        {candidate && <div className="personnel-row-heading">
-          <span>Setelah disimpan · {number(candidate.projected_weight)} poin</span>
-          <LoadBadge status={candidate.projected_status} />
-        </div>}
-        {candidate?.warnings.length > 0 && <Banner tone="warning">{candidate.warnings.join(" ")}</Banner>}
-      </div>;
-    })}
+              onChange={event => onChange(team.map(row => row === member ? { ...row, contribution: event.target.value } : row))} /></Field>}
+          {candidate && <div className="personnel-row-heading">
+            <span>Setelah disimpan · {number(candidate.projected_weight)} poin</span>
+            <LoadBadge status={candidate.projected_status} />
+          </div>}
+          {candidate?.warnings.length > 0 && <Banner tone="warning">{candidate.warnings.join(" ")}</Banner>}
+        </div>;
+      })}
+    </div>}
     {!values.service_id ? <p className="muted">Pilih layanan untuk menampilkan rekomendasi.</p> : <>
-      <h3>Rekomendasi personel</h3>
+      <div className="personnel-row-heading">
+        <h3>Rekomendasi personel</h3>
+        <div className="button-row" aria-label="Peran rekomendasi">{roles.map(name => <button key={name} type="button"
+          className={"button " + (role === name ? "primary" : "secondary")} aria-pressed={role === name} onClick={() => setRole(name)}>
+          <Plus size={15} /> Tambah {name}
+        </button>)}</div>
+      </div>
       {result.loading && <Loading label="Menghitung rekomendasi" />}
       {result.error && <Banner tone="error">{result.error}</Banner>}
       {report && <>
-        <p className="muted">Bobot order {number(report.order_weight)} poin · Alokasi {report.allocation}.
-          {report.allocation === "kontribusi" && " Pembagian merata berlaku jika kontribusi tim belum lengkap."}
-          {orderId && " Workload pada daftar kandidat dihitung di luar order ini."}</p>
-        <details><summary>Bobot skor</summary><p className="muted">
-          Ketersediaan {report.weights.availability}%, pengalaman {report.weights.experience}%, kompetensi {report.weights.competence}%.
-          Workload tinggi atau kompetensi yang belum sesuai menghasilkan status alternatif.</p></details>
-        <div className="tabs" aria-label="Peran rekomendasi">{roles.map(name => <button key={name} type="button"
-          className={"button " + (role === name ? "primary" : "secondary")} aria-pressed={role === name} onClick={() => setRole(name)}>{name}</button>)}</div>
-        <CandidateTable key={role} candidates={report.roles[role]} role={role} onSelect={choose} />
+        {report.unmapped_products.length > 0 && <Banner>Produk belum dipetakan ke katalog · {report.unmapped_products.join(", ")}</Banner>}
+        {report.requirements[role].length > 0 ? <details className="order-matching-rules">
+          <summary>Syarat kompetensi {role}</summary>
+          <ul className="personnel-facts">{report.requirements[role].map(row => <li key={row.name}>
+            {row.name}{row.certificate && " · Sertifikat berlaku wajib"}
+          </li>)}</ul>
+        </details> : <p className="muted">Syarat kompetensi {role} belum tersedia untuk lingkup pekerjaan ini.</p>}
+        <CandidateCards key={role} candidates={report.roles[role]} role={role} team={team}
+          allowDualRole={report.allow_dual_role} onSelect={choose} onRemove={remove} />
       </>}
     </>}
   </section>;

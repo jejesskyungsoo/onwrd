@@ -12,7 +12,7 @@ from .biu import invoice_issued, operational_position, order_number, order_perio
 from .common import as_json, can_access, fail, local_today, log, one
 from .config import ROOT, flag
 from .db import connection, transaction
-from .operations import generate_stages, tkdn_schedule
+from .operations import generate_stages, order_uses_siinas, tkdn_schedule
 
 logger = logging.getLogger("onwrd")
 app = FastAPI(title="ONWRD", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
@@ -75,7 +75,8 @@ def order_context(record_id: int, conn=Depends(connection), user=Depends(auth.cu
     finished = conn.scalar(select(func.count()).select_from(s.stage).where(
         s.stage.c.order_id == record_id, s.stage.c.status == "selesai",
     )) if "project_stages" in summary else None
-    result = {"item": records.serialize(r, row), "related_counts": summary, "stages_completed": finished}
+    result = {"item": records.serialize(r, row), "related_counts": summary, "stages_completed": finished,
+              "uses_siinas": order_uses_siinas(conn, row)}
     if "project_stages" in summary:
         op, combined, state = conn.execute(select(
             operational_position(), position(), progress_state(),

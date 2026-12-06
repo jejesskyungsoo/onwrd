@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { api, date, link, money, month, number, query, today, useRequest } from "./api";
 import { roleNames, tabsFor } from "./navigation";
-import { catalogFilters, OrderTeamEditor, PersonnelWorkload, teamPayload } from "./personnel";
+import { catalogFilters, OrderTeamEditor, PersonnelWorkload, requirementPayload, teamPayload } from "./personnel";
 import { Banner, Dialog, Download, Empty, Field, formatCell, Loading, PersonLoad, Reference, Tag } from "./ui";
 import { OrderBilling, PersonnelSchedule, TkdnTargets, registrationLabels } from "./work-display";
 import { CustomerProfile, IdentityReview, RenewalCalendar } from "./continuity";
@@ -149,6 +149,7 @@ function DefaultInput({ name, field, value, onChange, initialLabel, filters }) {
 const orderReferences = {
   customer_id: ["customers", "pelanggan"], portfolio_id: ["portfolios", "portofolio"],
   subportfolio_id: ["subportfolios", "subportofolio"], service_id: ["services", "jasa"],
+  work_type_id: ["work_catalog", "jenis pekerjaan"], catalog_product_id: ["work_catalog", "produk katalog"],
 };
 
 function AddOrderReference({ field, values, resources, onCreated }) {
@@ -161,14 +162,20 @@ function AddOrderReference({ field, values, resources, onCreated }) {
   if (!entry || !resources[entry[0]]?.creatable) return null;
   const [target, noun] = entry;
   const needsPortfolio = ["services", "subportfolios"].includes(target);
-  if (needsPortfolio && !values.portfolio_id) return null;
+  const catalog = target === "work_catalog";
+  const needsCode = target !== "customers" && !catalog;
+  if ((needsPortfolio && !values.portfolio_id) || (catalog && !values.service_id)) return null;
   async function save() {
     const body = { name: name.trim() };
-    if (target !== "customers") body.code = code.trim();
+    if (needsCode) body.code = code.trim();
     if (needsPortfolio) body.portfolio_id = values.portfolio_id;
     if (target === "services" && values.subportfolio_id) body.subportfolio_id = values.subportfolio_id;
-    if (!body.name || (target !== "customers" && !body.code)) {
-      setError("Isi nama dan kode yang diminta.");
+    if (catalog) {
+      body.service_id = values.service_id;
+      body.kind = field === "work_type_id" ? "jenis pekerjaan" : "produk";
+    }
+    if (!body.name || (needsCode && !body.code)) {
+      setError(needsCode ? "Isi nama dan kode yang diminta." : "Isi nama yang diminta.");
       return;
     }
     setError("");
@@ -192,13 +199,13 @@ function AddOrderReference({ field, values, resources, onCreated }) {
     {open && <div className="field-inset stack">
       {error && <Banner tone="error">{error}</Banner>}
       <Field label={"Nama " + noun + " baru"}><input value={name} maxLength={255} onChange={event => setName(event.target.value)} /></Field>
-      {target !== "customers" && <Field label={"Kode " + noun}><input value={code} maxLength={40} onChange={event => setCode(event.target.value)} /></Field>}
+      {needsCode && <Field label={"Kode " + noun}><input value={code} maxLength={40} onChange={event => setCode(event.target.value)} /></Field>}
       <button className="button primary" type="button" disabled={busy} onClick={save}>Simpan {noun}</button>
     </div>}
   </>;
 }
 
-function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange, onClose, resources }) {
+function EditRecord({ name, spec, row, labels, seed, initialTeam = [], initialRequirements = [], onChange, onClose, resources }) {
   const editing = Boolean(row);
   const [values, setValues] = useState(() => Object.fromEntries(spec.fields.filter((f) => f.editable).map((f) =>
     [f.name, row ? row[f.name] : seed?.[f.name] ?? f.default ?? ""])));
@@ -206,7 +213,10 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange,
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [products, setProducts] = useState([]);
+  const [requirements, setRequirements] = useState(initialRequirements);
   const orderForm = name === "orders";
+  const parentOrder = useRequest(name === "products" && values.order_id ? "/records/orders/" + values.order_id : null);
+  const allowApplication = String(parentOrder.data?.item.id) === String(values.order_id) && parentOrder.data?.uses_siinas;
   const service = useRequest(orderForm && values.service_id ? "/records/services/" + values.service_id : null);
   const surveyFields = ["survey_end_planned_on", "survey_end_actual_on", "documents_ready_on"];
   const pivot = ["portfolio_id", "subportfolio_id", "service_id"];
@@ -215,16 +225,17 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange,
     return index < 0 ? spec.fields.indexOf(field) + 3 : index;
   };
   const editable = spec.fields.filter(f => f.editable && (name !== "prospects" || !row?.converted_order_id || ["renewed_certificate_id", "follow_up_on", "next_action"].includes(f.name)) && (!orderForm || (
-    f.name !== "pic_id" && (!row?.erp_no || f.name !== "erp_no") &&
+    !["pic_id", "complexity"].includes(f.name) && (!row?.erp_no || f.name !== "erp_no") &&
     (!editing || !["service_id", "portfolio_id"].includes(f.name)) &&
     (!surveyFields.includes(f.name) || service.data?.item.code === "PIK-TKDN")
-  )) && !(name === "certificates" && f.name === "expires_on" && values.validity !== "berlaku_sampai"))
+  )) && !(name === "products" && f.name === "application_id" && !allowApplication)
+      && !(name === "certificates" && f.name === "expires_on" && values.validity !== "berlaku_sampai"))
     .sort((a, b) => orderForm ? fieldOrder(a) - fieldOrder(b) : 0);
   const setField = (field, value) => setValues(old => ({ ...old,
     ...(field === "portfolio_id" && orderForm ? { subportfolio_id: "", service_id: "" } : {}),
     ...(field === "subportfolio_id" && orderForm && !editing ? { service_id: "" } : {}),
     ...(pivot.includes(field) && orderForm ? { work_type_id: "", catalog_product_id: "" } : {}),
-    ...(name === "products" && field === "order_id" ? { catalog_product_id: "" } : {}),
+    ...(name === "products" && field === "order_id" ? { catalog_product_id: "", application_id: "" } : {}),
     ...(field === "customer_id" && (orderForm || name === "prospects") ? { site_id: "" } : {}),
     [field]: value,
   }));
@@ -240,12 +251,16 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange,
     if (name === "certificates" && editing && values.validity !== "berlaku_sampai" && row.expires_on) data.expires_on = null;
     if (orderForm) {
       if (!editing && products.length) data.products = products.map(name => ({ name: name.trim() }));
-      if (team.some(member => !member.employee_id)) {
-        setError("Pilih personel pada setiap baris tim atau hapus baris yang belum diisi.");
+      const required = requirementPayload(requirements);
+      if (required.some(item => !item.name)) {
+        setError("Isi nama kompetensi pada setiap baris persyaratan.");
         return;
       }
       const selected = teamPayload(team);
       if (!editing || JSON.stringify(selected) !== JSON.stringify(teamPayload(initialTeam))) data.team = selected;
+      if ((!editing && required.length) || (editing && JSON.stringify(required) !== JSON.stringify(requirementPayload(initialRequirements)))) {
+        data.competency_requirements = required;
+      }
     }
     if (values.password) data.password = values.password;
     if (editing) data.version = row.version;
@@ -291,7 +306,8 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange,
       </div>)}
     </section>}
     {orderForm && ["baru", "berjalan"].includes(values.status || "baru") &&
-      <OrderTeamEditor values={values} orderId={row?.id} team={team} onChange={setTeam} />}
+      <OrderTeamEditor values={values} orderId={row?.id} team={team} onChange={setTeam}
+        requirements={requirements} onRequirementsChange={setRequirements} products={products} />}
     <footer className="dialog-actions"><button type="button" className="button secondary" onClick={onClose}>Batal</button>
       <button className="button primary" disabled={busy}>{busy ? "Menyimpan..." : "Simpan"}</button></footer>
   </form>;
@@ -369,7 +385,8 @@ function LinkedDetail({ name, row, resources, revision }) {
     forecast_snapshots: "/intelligence/forecast/snapshots/" + row.id + "/evaluation",
   };
   const { data, loading, error } = useRequest(paths[name] || null, revision);
-  const available = links[name]?.filter(([, entity]) => resources[entity]) || [];
+  const available = links[name]?.filter(([, entity]) => resources[entity] &&
+    (name !== "orders" || entity !== "applications" || data?.uses_siinas)) || [];
   return <>
     {name === "orders" && data?.operational_position && <div className="inline-summary">
       <span>Posisi pekerjaan <Tag value={data.operational_position} /></span>
@@ -444,13 +461,16 @@ function LinkedDetail({ name, row, resources, revision }) {
   </>;
 }
 
-function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved }) {
+function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved, readOnly = false }) {
   const [revision, setRevision] = useState(0);
   const [mode, setMode] = useState(id ? "detail" : "create");
   const [action, setAction] = useState("");
   const [message, setMessage] = useState("");
   const { data, error, loading } = useRequest(id ? "/records/" + name + "/" + id : null, revision);
   const row = data?.item;
+  const detailFields = spec.fields.filter(field => (name !== "orders" || (
+    field.name !== "complexity" && (data?.uses_siinas || !["survey_end_planned_on", "survey_end_actual_on", "documents_ready_on"].includes(field.name))
+  )) && (name !== "products" || field.name !== "application_id" || row?.application_id));
   const saved = (newId) => {
     setRevision((v) => v + 1);
     setAction("");
@@ -463,22 +483,30 @@ function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved }) {
     {mode === "create" && <EditRecord name={name} spec={spec} seed={seed} resources={meta.resources} onChange={saved} onClose={onClose} />}
     {error && <Banner tone="error">{error}</Banner>}
     {loading && !row && <Loading />}
-    {row && mode === "edit" && <EditRecord name={name} spec={spec} row={row} labels={data.labels} initialTeam={data.team} resources={meta.resources} onChange={saved} onClose={() => setMode("detail")} />}
+    {row && mode === "edit" && <EditRecord name={name} spec={spec} row={row} labels={data.labels} initialTeam={data.team}
+      initialRequirements={data.competency_requirements} resources={meta.resources} onChange={saved} onClose={() => setMode("detail")} />}
     {row && mode === "detail" && <div className="stack">
       {message && <Banner tone="success">{message}</Banner>}
       <dl className="record-detail">
-        {spec.fields.map((field) => <div key={field.name}><dt>{field.label}</dt><dd>{name === "revenue_ledger" && field.name === "amount" ? number(row.amount) + " " + row.currency : formatCell(field, row[field.name], data.labels)}</dd></div>)}
+        {detailFields.map((field) => <div key={field.name}><dt>{field.label}</dt><dd>{name === "revenue_ledger" && field.name === "amount" ? number(row.amount) + " " + row.currency : formatCell(field, row[field.name], data.labels)}</dd></div>)}
         {row.archived && <div><dt>Status arsip</dt><dd>Diarsipkan</dd></div>}
       </dl>
+      {data.competency_requirements?.length > 0 && <section className="related">
+        <h3>Syarat kompetensi order</h3>
+        <ul className="personnel-facts">{data.competency_requirements.map(item => <li key={item.name + item.assignment_role}>
+          {item.name} · {item.assignment_role === "semua" ? "PIC dan Assessor" : item.assignment_role}
+          {item.certificate_required && " · Sertifikat berlaku wajib"}
+        </li>)}</ul>
+      </section>}
       <LinkedDetail name={name} row={row} resources={meta.resources} revision={revision} />
       {["assignments", "competencies"].includes(name) && <SupportingFiles name={name} row={row}
         writable={spec.writable && !row.archived} revision={revision} onSaved={() => setRevision(value => value + 1)} />}
-      <div className="button-row">
+      {!readOnly && <div className="button-row">
         {canEdit(name, row, spec) && <button className="button primary" type="button" onClick={() => setMode("edit")}>Edit record</button>}
         {availableActions(name, row, user.role, spec).map((name) => <button className="button secondary" key={name} type="button"
           onClick={() => { setMessage(""); setAction(name); }}>{titles[name]}</button>)}
-      </div>
-      {action && <ActionForm key={action} name={name} row={row} action={action} onCancel={() => setAction("")} onDone={() => saved(row.id)} />}
+      </div>}
+      {!readOnly && action && <ActionForm key={action} name={name} row={row} action={action} onCancel={() => setAction("")} onDone={() => saved(row.id)} />}
     </div>}
   </Dialog>;
 }
@@ -640,8 +668,9 @@ function SourceFteSummary({ filters, revision }) {
   </div>;
 }
 
-export function ResourcePanel({ name, route, meta, user, onChange }) {
-  const spec = meta.resources[name];
+export function ResourcePanel({ name, route, meta, user, onChange, readOnly = false }) {
+  const resource = meta.resources[name];
+  const spec = readOnly ? { ...resource, writable: false, creatable: false, importable: false, archivable: false } : resource;
   const routeFilters = useMemo(() => Object.fromEntries(Object.entries(route.filters).filter(([key]) => key.startsWith("f_") || ["from", "to", "portfolio", "pic_id", "order_status"].includes(key))), [route.filters]);
   const [filter, setFilter] = useState(routeFilters);
   const [advanced, setAdvanced] = useState(Object.keys(routeFilters).length > 0);
@@ -773,14 +802,14 @@ export function ResourcePanel({ name, route, meta, user, onChange }) {
       </>}
     {(opened || newRecord) && <RecordPanel key={opened || "new"} name={name} spec={spec} id={opened} seed={Object.fromEntries(
       Object.entries(filter).filter(([key, value]) => key.startsWith("f_") && value).map(([key, value]) => [key.slice(2), value]))}
-      meta={meta} user={user} onClose={() => { setOpened(null); setNewRecord(false); }} onSaved={update} />}
+      meta={meta} user={user} readOnly={readOnly} onClose={() => { setOpened(null); setNewRecord(false); }} onSaved={update} />}
     {importOpen && <Dialog title={"Impor " + spec.title} onClose={() => setImportOpen(false)}>
       <ImportPanel name={name} spec={spec} onDone={() => update(null)} />
     </Dialog>}
   </section>;
 }
 
-export function ModuleTabs({ route, meta, user, item, onChange, options, panels }) {
+export function ModuleTabs({ route, meta, user, item, onChange, options, panels, readOnly = false }) {
   const categories = (options ?? tabsFor[route.page] ?? [[item[3], item[1]]]).filter(([name]) => meta.resources[name] || panels?.[name]);
   const active = categories.some(([name]) => name === route.filters.tab) ? route.filters.tab : categories[0]?.[0];
   if (!active) return null;
@@ -788,7 +817,7 @@ export function ModuleTabs({ route, meta, user, item, onChange, options, panels 
     {categories.length > 1 && <div className="tabs" aria-label="Submenu">{categories.map(([name, label]) => <a key={name} href={link(route.page, { ...Object.fromEntries(Object.entries(route.filters).filter(([key]) => !key.startsWith("f_") ||
         meta.resources[name]?.fields.some(field => "f_" + field.name === key) || (name === "results_register" && key === "f_order_id"))), tab: name, id: undefined })}
       aria-current={active === name ? "page" : undefined} className={active === name ? "is-current" : ""}>{label}</a>)}</div>}
-    {panels?.[active] ?? <ResourcePanel key={active} name={active} route={route} meta={meta} user={user} onChange={onChange} />}
+    {panels?.[active] ?? <ResourcePanel key={active} name={active} route={route} meta={meta} user={user} onChange={onChange} readOnly={readOnly} />}
   </div>;
 }
 
@@ -858,6 +887,8 @@ export function ModulePage(props) {
   const { item, route, meta } = props;
   const resources = meta.resources;
   const [dataset, setDataset] = useState(route.filters.dataset || "");
+  const readOnly = ["customers", "prospects"].includes(route.page);
+  const commercialInput = route.page === "order-commercial";
   const panels = {};
   if (route.page === "assignments" && resources.assignments) {
     panels.personnel_workload = <PersonnelWorkload key={route.filters.person || "all"} initialPerson={route.filters.person} />;
@@ -867,8 +898,8 @@ export function ModulePage(props) {
   if (route.page === "certificates" && resources.certificates) {
     panels.results_register = <ResultsRegister key={route.filters.f_order_id || "all"} orderId={route.filters.f_order_id} />;
   }
-  if (["certificates", "prospects"].includes(route.page) && resources.certificates) {
-    panels.certificate_calendar = <RenewalCalendar canWrite={resources.prospects?.writable} initialCustomer={route.filters.customer} />;
+  if ((["certificates", "prospects"].includes(route.page) || (commercialInput && resources.prospects?.writable)) && resources.certificates) {
+    panels.certificate_calendar = <RenewalCalendar canWrite={!readOnly && resources.prospects?.writable} initialCustomer={route.filters.customer} />;
   }
   if (route.page === "order-finance" && resources.invoices) panels.order_billing = <OrderFinanceOverview route={route} resources={resources} />;
   if (route.page === "customers") {
@@ -902,6 +933,7 @@ export function ModulePage(props) {
       </select></Field>
       {importSpec && <ImportPanel key={dataset} name={dataset} spec={importSpec} />}
     </section>}
-    <ModuleTabs {...props} panels={panels} />
+    <ModuleTabs {...props} panels={panels} readOnly={readOnly}
+      options={commercialInput ? tabsFor[route.page].filter(([key]) => resources[key]?.writable || panels[key]) : undefined} />
   </div>;
 }

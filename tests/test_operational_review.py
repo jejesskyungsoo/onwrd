@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 from sqlalchemy import update
@@ -33,6 +33,11 @@ def test_draft_registration_stage_and_authorized_optional_evidence(client):
     now = local_today()
     assert draft["draft_no"].startswith("DRAFT-") and draft["erp_no"] is None
     assert context(client, ident)["product_types"] == 2
+    previous = now - timedelta(days=1)
+    created_at = datetime.combine(previous, time(18, 30), UTC)
+    with transaction() as conn:
+        conn.execute(update(s.order).where(s.order.c.id == ident).values(created_at=created_at))
+    assert not ok(client.get("/api/dashboard/drafts", params={"from": previous, "to": previous}))["items"]
     listed = ok(client.get("/api/dashboard/drafts", params={"from": now, "to": now}))["items"]
     assert listed == [{"id": ident, "draft_no": draft["draft_no"], "customer": "Pelanggan uji", "people": [person["name"]]}]
     initial = stages_for(client, ident)

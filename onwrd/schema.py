@@ -319,6 +319,17 @@ active_team = order_team.c.released_on.is_(None)
 Index("uq_order_team_active", order_team.c.order_id, order_team.c.employee_id, order_team.c.role,
       unique=True, postgresql_where=active_team, sqlite_where=active_team)
 
+order_requirement = Table(
+    "order_competency_requirements", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("order_id", ForeignKey("orders.id", ondelete="RESTRICT"), nullable=False),
+    Column("name", String(255), nullable=False),
+    Column("assignment_role", String(80), nullable=False),
+    Column("certificate_required", Boolean, nullable=False),
+    UniqueConstraint("order_id", "name", "assignment_role"),
+    CheckConstraint("assignment_role IN ('semua', 'PIC', 'Assessor')", name="assignment_role"),
+)
+
 application = resource("applications", "Permohonan SIINas", "number", [
     ref("order_id", "Order", "orders", required=True),
     f("number", "Nomor SIINas", required=True, unique=True),
