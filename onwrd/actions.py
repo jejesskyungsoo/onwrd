@@ -8,26 +8,27 @@ from sqlalchemy import delete, func, select
 
 from . import schema as s
 from .auth import current_user
-from .common import as_json, fail, local_today, log, new_id, one, required_text, serialize
+from .common import as_json, fail, local_today, log, new_id, one, parse_field, required_text, serialize
 from .config import settings
 from .db import connection, transaction
 from .finance import invoice_amounts
 from .operations import assignment_check, clone_workflow, publish, stage_action
-from .personnel import validate_st_role
+from .personnel import is_order_pic, validate_st_role
 from .records import check_version, create, pad_history, resource_for, update_row
 
 router = APIRouter(tags=["actions"])
 
 PERMISSIONS = {
     "workflows": {"publish": {"admin"}, "clone": {"admin"}},
-    "project_stages": {a: {"admin", "coordinator", "pic"} for a in ("start", "complete", "reopen", "skip")},
+    "project_stages": {a: {"admin", "coordinator", "pic"} for a in ("start", "complete", "next", "reopen", "skip")},
     "documents": {"approve": {"admin", "reviewer"}, "request-revision": {"admin", "reviewer"}},
     "issues": {"close": {"admin", "coordinator", "pic"}},
-    "assignments": {"approve": {"admin", "coordinator"}, "end": {"admin", "coordinator"}},
+    "assignments": {"approve": {"admin", "coordinator"}, "end": {"admin", "coordinator"},
+                    "confirm-work": {"admin", "coordinator", "pic"}},
     "activities": {a: {"admin", "coordinator"} for a in ("approve", "return")},
     "pad": {
         "submit": {"admin", "finance", "coordinator"}, "review": {"admin", "finance"},
-        "approve": {"admin", "finance"}, "return": {"admin", "finance"},
+        "approve": {"admin", "finance"}, "return": {"admin", "finance"}, "issue": {"admin", "finance"},
     },
     "invoices": {"void": {"admin", "finance"}},
     "revenue_actuals": {"recognize": {"admin", "finance"}},
@@ -52,7 +53,7 @@ def dispatch(conn, table, row, action, body, reason, actor):
             return one(conn, table, new), False
         return publish(conn, row), True
     if table is s.stage:
-        changes = stage_action(conn, row, action)
+        changes = stage_action(conn, row, "complete" if action == "next" else action)
         conn.execute(s.stage_history.insert().values(
             stage_id=row["id"], status=changes["status"], actor=actor, reason=reason,
         ))
@@ -68,6 +69,13 @@ def dispatch(conn, table, row, action, body, reason, actor):
             fail("Tanggal buka kendala belum tercapai.")
         return {"status": "ditutup", "closed_on": local_today()}, True
     if table is s.assignment:
+        if action == "confirm-work":
+            day = parse_field(s.f("worked_on", "Tanggal aktual", "date", required=True), body.get("worked_on"))
+            if row["status"] not in {"disetujui", "berakhir"}:
+                fail("Setujui penugasan sebelum mengonfirmasi pekerjaan aktual.", 409)
+            if not row["start_on"] <= day <= min(row["end_on"], local_today()):
+                fail("Tanggal aktual harus berada dalam periode ST yang sudah berjalan.")
+            return {"worked_on": day}, True
         if action == "approve" and row["status"] == "draf":
             checks = assignment_check(conn, row, lock=True)
             validate_st_role(conn, one(conn, s.order, row["order_id"]), row["employee_id"], row["assignment_role"])
@@ -83,6 +91,13 @@ def dispatch(conn, table, row, action, body, reason, actor):
             ("disetujui", "return"): "dikembalikan", ("diajukan", "return"): "dikembalikan",
         }), True
     if table is s.pad:
+        if action == "issue":
+            day = parse_field(s.f("issued_on", "Tanggal PAD terbit", "date", required=True), body.get("issued_on"))
+            if row["status"] != "disetujui" or row["actual_amount"] is None:
+                fail("Penerbitan PAD memerlukan PAD aktual yang disetujui.", 409)
+            if day > local_today():
+                fail("Tanggal PAD terbit belum tercapai.")
+            return {"issued_on": day}, True
         next_status = transition(row, action, {
             ("draf", "submit"): "diajukan", ("dikembalikan", "submit"): "diajukan",
             ("diajukan", "review"): "ditinjau", ("ditinjau", "approve"): "disetujui",
@@ -131,7 +146,7 @@ def dispatch(conn, table, row, action, body, reason, actor):
             fail("Prospek harus berstatus menang dan belum pernah dikonversi.", 409)
         service = one(conn, s.service, row["service_id"])
         created = create(conn, s.RESOURCES["orders"], {
-            "erp_no": required_text(body.get("erp_no"), "Nomor ERP"),
+            "erp_no": body.get("erp_no") or None,
             "customer_id": row["customer_id"], "service_id": row["service_id"],
             "portfolio_id": service["portfolio_id"], "pic_id": row["pic_id"], "title": row["title"],
             "contract_value": row["amount"], "received_on": body.get("received_on"),
@@ -152,6 +167,13 @@ def record_action(name: str, record_id: int, action: str, body: dict = Body(), u
     reason = required_text(body.get("reason"), "Referensi persetujuan" if action == "publish" else "Alasan", 1000) if body.get("reason") or action in REASON_ACTIONS else None
     actor = user["username"]
     with transaction() as conn:
+        if r.table is s.stage:
+            parent_id = one(conn, s.stage, record_id)["order_id"]
+            one(conn, s.order, parent_id, lock=True)
+            if user["role"] == "pic" and user["employee_id"] and not conn.scalar(
+                select(is_order_pic(s.order.c, user["employee_id"])).where(s.order.c.id == parent_id)
+            ):
+                fail("Aksi tahap hanya tersedia bagi PIC order.", 403)
         row = one(conn, r.table, record_id, lock=True)
         check_version(row, body)
         result, should_update = dispatch(conn, r.table, row, action, body, reason, actor)
@@ -160,6 +182,16 @@ def record_action(name: str, record_id: int, action: str, body: dict = Body(), u
             log(conn, actor, action, name, record_id, reason)
             if r.table is s.pad:
                 pad_history(conn, result, actor, reason)
+            if r.table is s.stage and action == "next":
+                st = s.stage.c
+                following = conn.execute(select(s.stage).where(
+                    st.order_id == row["order_id"], st.sequence > row["sequence"],
+                    st.status == "menunggu",
+                ).order_by(st.sequence).limit(1).with_for_update()).mappings().first()
+                if following and not following["optional"]:
+                    changes, _ = dispatch(conn, s.stage, following, "start", {}, reason, actor)
+                    update_row(conn, s.stage, following, changes)
+                    log(conn, actor, "start", s.stage.name, following["id"], reason)
         return serialize(r, result)
 
 
@@ -238,7 +270,7 @@ def reset_demo(body: dict = Body(), user=Depends(current_user)):
         fail("Reset hanya tersedia pada database demo terpisah.", 409)
     if body.get("confirmation") != "RESET DEMO":
         fail("Ketik RESET DEMO untuk mengonfirmasi reset.")
-    preserve = {"portfolios", "users", "sessions", "login_limits", "audit_events", "workload_policy"}
+    preserve = {"portfolios", "org_units", "users", "sessions", "login_limits", "audit_events", "workload_policy"}
     with transaction() as conn:
         for table in reversed(s.metadata.sorted_tables):
             if table.name == "users":

@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from sqlalchemy import func, select
 
-from .common import fail, one
+from .common import fail, one, local_today
 from .operations import ordered_dates
 from .schema import (
     allocation, invoice, order, pad, payment, revenue_actual, revenue_forecast, revenue_target,
@@ -23,6 +23,8 @@ def invoice_amounts(conn, invoice_id, skip=None, table=None):
 
 def validate_finance(conn, table, r, old):
     if table is pad:
+        if r.get("issued_on") and (r.get("actual_amount") is None or r["issued_on"] > local_today()):
+            fail("Gunakan tanggal PAD yang sudah terbit dengan nilai aktual.")
         if old and old["status"] not in ("draf", "dikembalikan"):
             fail("Kembalikan PAD untuk melakukan revisi.", 409)
         for metric in ("forecast", "actual"):

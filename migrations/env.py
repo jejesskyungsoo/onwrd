@@ -21,7 +21,9 @@ else:
     if url.get_backend_name() == "sqlite":
         app_settings.local_dir.mkdir(exist_ok=True)
     url, connect_args = connect_options(url)
-    engine = create_engine(url, poolclass=NullPool, connect_args=connect_args)
+    if url.drivername == "postgresql+pg8000":
+        connect_args["timeout"] = 180
+    engine = create_engine(url, poolclass=NullPool, connect_args=connect_args, hide_parameters=True)
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=metadata, render_as_batch=url.get_backend_name() == "sqlite")
         with context.begin_transaction():

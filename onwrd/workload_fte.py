@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 
 from . import schema as s
+from .access import visible
 from .auth import current_user
 from .biu_import import DATASET
 from .common import allowed, as_json, fail
@@ -79,7 +80,7 @@ def personnel_fte(
         f.employee_id, e.name.label("employee"), f.source_person, f.month, f.basis,
         f.person_days, f.effective_days, run.filename,
     ).select_from(s.fte_observation.join(s.imports).outerjoin(s.employee, f.employee_id == e.id))
-        .where(run.dataset == DATASET).order_by(f.id)).mappings().all()
+        .where(run.dataset == DATASET, visible(s.fte_observation)).order_by(f.id)).mappings().all()
 
     dated = [row["month"] for row in rows if row["month"]]
     measured = [row["month"] for row in rows if fte_value(row) is not None]

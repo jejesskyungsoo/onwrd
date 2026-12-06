@@ -444,3 +444,25 @@ button.text-link { border: 0; background: none; padding: 0; text-align: left; cu
   .fte-metric { padding: 10px; gap: 7px; }
   .fte-metric > .metric-icon { width: 27px; height: 27px; }
 }
+
+.selected-workload { background: #ecf8f6; }
+.workload-distribution { padding: 16px 19px; }
+.workload-distribution ul { display: grid; gap: 5px; list-style: none; margin: 12px 0 0; padding: 0; }
+.workload-distribution li button { display: grid; grid-template-columns: minmax(95px, 1fr) minmax(40px, 2fr) auto; gap: 11px; align-items: center; text-align: left; width: 100%; border: 0; border-radius: 7px; background: transparent; padding: 7px; color: inherit; font: inherit; }
+.workload-distribution li button:hover { background: #f1f7f8; }
+.workload-track { display: block; height: 8px; border-radius: 5px; background: #e6eff2; overflow: hidden; }
+.workload-track i { display: block; height: 100%; border-radius: inherit; background: #23877e; }
+.workload-distribution li strong { min-width: 5ch; text-align: right; color: #1e6261; }
+
+/* Section navigation and operations overview */
+.nav-group-button { display: flex; gap: 9px; align-items: center; width: 100%; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: #d5e0ee; text-align: left; font: inherit; font-size: 12px; font-weight: 650; }
+.nav-group-button span { flex: 1; }
+.nav-group-button:hover, .nav-group-button[aria-expanded="true"] { background: #22354f; color: white; }
+.nav-group-button[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.nav-subpages { display: grid; gap: 2px; margin: 2px 0 0 13px; }
+.registration-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+.registration-item { display: grid; gap: 7px; border-radius: 8px; background: #f2f6fb; padding: 13px; color: #294d89; }
+.registration-item strong { font-size: 22px; }
+.registration-item:hover { background: #e9f0fa; }
+
+.export-limit { padding: 0 19px 10px; color: var(--ink-soft); font-size: 11px; }

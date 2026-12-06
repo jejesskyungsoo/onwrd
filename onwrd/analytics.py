@@ -7,6 +7,9 @@ from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy import String, and_, cast, case, exists, func, literal_column, or_, select
 
 from . import schema as s
+from .access import visible
+from .actual_workload import actual_work, period
+from .biu import order_number, order_period, progress_state
 from .auth import current_user
 from .biu import biu_portfolio_ids, ledger_included
 from .common import as_json, fail, local_today, log, new_id, one, required_text
@@ -58,7 +61,10 @@ def port_ids(sc):
 
 def order_terms(sc, use_date=True):
     t = s.order.c
-    terms = [t.archived.is_(False)]
+    terms = [t.archived.is_(False), visible(s.order)]
+    if sc.unit:
+        unit_filter = t.unit_id.in_(select(s.unit.c.id).where(s.unit.c.name == sc.unit))
+        terms.append(or_(unit_filter, t.unit_id.is_(None)) if sc.unit == DEFAULT_UNIT else unit_filter)
     if sc.pic_id:
         terms.append(is_order_pic(t, sc.pic_id))
     for column, value in ((t.customer_id, sc.customer_id), (t.status, sc.status)):
@@ -73,7 +79,7 @@ def order_terms(sc, use_date=True):
             None, None, None, None, None,
         )
         terms.append(or_(
-            and_(*dates(func.coalesce(t.received_on, t.source_seen_on), sc)),
+            and_(*dates(order_period(t), sc)),
             and_(t.received_on.is_(None), exists(select(w.id).where(w.order_id == t.id, *dates(w.month, baseline_scope)))),
         ))
     return terms
@@ -84,7 +90,7 @@ def order_ids(sc, use_date=True):
 
 
 def operational_scope(sc):
-    return any([sc.customer_id, sc.pic_id, sc.status])
+    return any([sc.customer_id, sc.pic_id, sc.status, sc.unit not in {None, DEFAULT_UNIT}])
 
 
 def month_key(column):
@@ -113,7 +119,7 @@ def ledger_selection(sc):
     joined = s.ledger.outerjoin(s.ledger_review, r.ledger_id == l.id).outerjoin(
         s.account, and_(m.account_code == l.account_code, m.source_type == l.kind, m.archived.is_(False)),
     )
-    terms = dates(l.invoice_on, sc)
+    terms = [*dates(l.invoice_on, sc), visible(s.ledger)]
     if sc.unit:
         terms.append(l.unit == sc.unit)
     if sc.customer_id:
@@ -153,7 +159,7 @@ def target_terms(sc):
     first = sc.start.replace(day=1) if sc.start else None
     last = sc.end.replace(day=1) if sc.end else None
     return [
-        t.archived.is_(False), *([t.month >= first] if first else []), *([t.month <= last] if last else []),
+        t.archived.is_(False), visible(s.revenue_target), *([t.month >= first] if first else []), *([t.month <= last] if last else []),
         *([t.portfolio_id.in_(port_ids(sc))] if sc.portfolio else []),
     ]
 
@@ -170,7 +176,7 @@ def annual_target(conn, sc):
         return None
     t = s.annual_target.c
     return conn.execute(select(func.count(), func.sum(t.amount)).where(
-        t.archived.is_(False), t.year == sc.start.year,
+        t.archived.is_(False), t.year == sc.start.year, visible(s.annual_target),
         *([t.portfolio_id.in_(port_ids(sc))] if sc.portfolio else []),
     )).one()
 
@@ -191,7 +197,7 @@ def financial(conn, sc, basis="official"):
     else:
         actual_table, actual_day, actual_amount, portfolio = s.revenue_actual, a.recognized_on, a.amount, a.portfolio_id
         actual_terms = [
-            a.archived.is_(False), a.status == "diakui", *dates(a.recognized_on, sc),
+            a.archived.is_(False), a.status == "diakui", visible(s.revenue_actual), *dates(a.recognized_on, sc),
             *([a.portfolio_id.in_(port_ids(sc))] if sc.portfolio else []), *financial_order_filter(a.order_id, sc),
         ]
         total_rows, counted, total_cost = conn.execute(select(
@@ -206,7 +212,7 @@ def financial(conn, sc, basis="official"):
     targets = {} if operational_scope(sc) else sums_by_month(conn, s.revenue_target, t.month, t.amount, target_terms(sc))
     target_count = conn.scalar(select(func.count()).select_from(s.revenue_target).where(*target_terms(sc))) if targets else 0
     active_forecasts = [] if basis == "historical" else [
-        f.archived.is_(False), f.status == "divalidasi", *dates(f.forecast_on, sc),
+        f.archived.is_(False), f.status == "divalidasi", visible(s.revenue_forecast), *dates(f.forecast_on, sc),
         *([f.portfolio_id.in_(port_ids(sc))] if sc.portfolio else []), *financial_order_filter(f.order_id, sc),
     ]
     forecasts = sums_by_month(conn, s.revenue_forecast, f.forecast_on, f.amount, active_forecasts) if active_forecasts else {}
@@ -225,7 +231,7 @@ def financial(conn, sc, basis="official"):
     if sc.start and sc.end and basis == "official" and sc.start.year > 1:
         sc_previous = Scope(earlier(sc.start), earlier(sc.end), sc.portfolio, sc.pic_id, sc.customer_id, sc.status, sc.unit)
         previous = conn.scalar(select(func.sum(a.amount)).where(
-            a.archived.is_(False), a.status == "diakui", *dates(a.recognized_on, sc_previous),
+            a.archived.is_(False), a.status == "diakui", visible(s.revenue_actual), *dates(a.recognized_on, sc_previous),
             *([a.portfolio_id.in_(port_ids(sc))] if sc.portfolio else []), *financial_order_filter(a.order_id, sc_previous),
         ))
     return {
@@ -249,7 +255,7 @@ def financial(conn, sc, basis="official"):
 
 def pad_projection(conn, sc):
     p = s.pad.c
-    conditions = [p.archived.is_(False), p.order_id.in_(order_ids(sc, False))]
+    conditions = [p.archived.is_(False), p.order_id.in_(order_ids(sc, False)), visible(s.pad)]
     forecasting = [*conditions, p.status.in_(("diajukan", "ditinjau", "disetujui")), p.actual_on.is_(None), p.forecast_on.is_not(None), *dates(p.forecast_on, sc)]
     recognized = [*conditions, p.status == "disetujui", p.actual_on.is_not(None), *dates(p.actual_on, sc)]
     forecast = sums_by_month(conn, s.pad, p.forecast_on, p.forecast_amount, forecasting)
@@ -270,6 +276,15 @@ def operations(conn, sc, include_priorities=True):
     counts = dict(conn.execute(select(t.status, func.count()).where(
         *order_terms(sc),
     ).group_by(t.status)).all())
+    state = progress_state(t)
+    states = dict(conn.execute(select(state.label("registration_state"), func.count()).select_from(s.order).where(
+        *order_terms(sc),
+    ).group_by("registration_state")).all())
+    active_term = state == "aktif"
+    late, upcoming = conn.execute(select(
+        func.count().filter(t.target_on < today),
+        func.count().filter(t.target_on.between(today, today + timedelta(days=7))),
+    ).where(*order_terms(sc), active_term)).one()
     products = conn.scalar(select(func.count()).select_from(s.product).where(p.archived.is_(False), p.order_id.in_(base)))
     verified_steps = select(s.workflow_step.c.id).where(s.workflow_step.c.sla_verified.is_(True))
     clause = [st.order_id.in_(base), st.completed_on.is_not(None), st.target_on.is_not(None), st.step_id.in_(verified_steps)]
@@ -286,7 +301,7 @@ def operations(conn, sc, include_priorities=True):
                                    d.applicable.is_(True))).one()
     i = s.issue.c
     priorities = conn.execute(select(
-        i.id, i.title, t.erp_no, i.due_on, i.order_id,
+        i.id, i.title, order_number().label("erp_no"), i.due_on, i.order_id,
     ).select_from(s.issue.join(s.order)).where(
         i.order_id.in_(base), i.archived.is_(False), i.status == "terbuka",
     ).order_by(i.due_on.asc().nulls_last(), i.id.desc()).limit(8)).mappings().all() if include_priorities else []
@@ -296,6 +311,7 @@ def operations(conn, sc, include_priorities=True):
     ).where(*order_terms(sc)).group_by(port.code)).all())
     return {
         "orders": sum(counts.values()), "orders_by_status": counts, "products": products,
+        "registration_counts": states, "active_overdue": late, "active_due_soon": upcoming,
         "stage_overdue": overdue, "on_time": on_time, "verified_completions": total,
         "sla_rate": round(on_time / total * 100, 2) if total else None,
         "documents_required": docs_total, "documents_approved": docs_ok,
@@ -307,7 +323,7 @@ def source_fte_terms(sc, person=None):
     f = s.fte_observation.c
     if sc.portfolio and sc.portfolio != "PIK":
         return [f.id < 0]
-    terms = [f.month >= sc.start.replace(day=1)] if sc.start else []
+    terms = [visible(s.fte_observation), *([f.month >= sc.start.replace(day=1)] if sc.start else [])]
     if sc.end:
         terms.append(f.month <= sc.end.replace(day=1))
     if person or sc.pic_id:
@@ -339,6 +355,7 @@ def workload_summary(conn, sc):
     plan, act, assign, emp = s.workload_plan.c, s.activity.c, s.assignment.c, s.employee.c
     selection = [
         assign.archived.is_(False), emp.archived.is_(False), assign.status.in_(("disetujui", "berakhir")),
+        visible(s.assignment), visible(s.employee),
         assign.order_id.in_(order_ids(sc, False)),
     ]
     result = {}
@@ -367,10 +384,39 @@ def dashboard(sc: Scope = Depends(scope), conn=Depends(connection), user=Depends
     metrics = {
         "operations": operations(conn, sc, user["role"] in s.RESOURCES["issues"].readers), "workload": None,
     }
-    if user["role"] in s.RESOURCES["workload_plans"].readers:
+    if user["role"] in s.RESOURCES["activities"].readers:
         metrics["workload"] = workload_summary(conn, sc)
+        anchor = min(sc.end or local_today(), local_today())
+        if not sc.start or sc.start <= anchor:
+            first = max(sc.start or anchor.replace(day=1), anchor.replace(day=1))
+            _, month_end = period(first, None)
+            last = min(sc.end or month_end, month_end)
+            port = conn.scalar(port_ids(sc)) if sc.portfolio else None
+            unit_id = conn.scalar(select(s.unit.c.id).where(s.unit.c.name == sc.unit)) if sc.unit else None
+            work = actual_work(conn, first, last, person=sc.pic_id, unit=unit_id, portfolio=port,
+                               order_filter=order_ids(sc, False))
+            metrics["workload_rank_period"] = {"from": first, "to": last}
+            metrics["top_workload"] = [person for person in work["people"] if person["actual_fte"] is not None][:3]
+    if user["role"] in s.RESOURCES["competencies"].readers:
+        c = s.competency.c
+        today = local_today()
+        upcoming, unknown = conn.execute(select(
+            func.count().filter(c.expires_on.between(today, today + timedelta(days=30))),
+            func.count().filter(c.expires_on.is_(None)),
+        ).where(c.archived.is_(False), visible(s.competency))).one()
+        metrics["competency_expiration"] = {"upcoming": upcoming, "unknown": unknown}
     if all_financial:
         metrics["financial"] = financial(conn, sc)
+        bill, payment = s.invoice.c, s.payment.c
+        cutoff = min(sc.end or local_today(), local_today())
+        paid = select(payment.invoice_id, func.sum(payment.amount).label("amount")).where(
+            payment.archived.is_(False), payment.paid_on <= cutoff,
+        ).group_by(payment.invoice_id).subquery()
+        metrics["invoice_balance"] = conn.scalar(select(func.sum(bill.amount - func.coalesce(paid.c.amount, 0)))
+            .select_from(s.invoice.outerjoin(paid, paid.c.invoice_id == bill.id)).where(
+                visible(s.invoice), bill.order_id.in_(order_ids(sc, False)),
+                bill.status == "terbit", bill.issued_on <= cutoff, *dates(bill.issued_on, sc),
+            ))
     if user["role"] in s.RESOURCES["pad"].readers:
         metrics["pad"] = pad_projection(conn, sc)
     return as_json(metrics)
@@ -449,8 +495,8 @@ def certificate_reminders(days: int = Query(30, ge=1, le=365), conn=Depends(conn
     expired, due, unknown = conn.execute(select(
         func.count(case((c.expires_on < now, 1))),
         func.count(case((c.expires_on.between(now, horizon), 1))),
-        func.count(case((c.expires_on.is_(None), 1))),
-    ).select_from(s.certificate).where(c.archived.is_(False))).one()
+        func.count(case((and_(c.expires_on.is_(None), c.validity != "tanpa_masa_berlaku"), 1))),
+    ).select_from(s.certificate).where(c.archived.is_(False), visible(s.certificate))).one()
     return as_json({"expired": expired, "upcoming": due, "unknown": unknown, "from": now, "to": horizon})
 
 
@@ -472,7 +518,7 @@ def pipeline(conn=Depends(connection), user=Depends(current_user)):
     sums = conn.execute(select(
         p.status, func.count().label("count"), func.sum(p.amount).label("amount"),
         func.sum(case((p.status.in_(("prospek", "penawaran", "negosiasi")), p.amount * p.probability / probability))).label("weighted"),
-    ).select_from(s.prospect).where(p.archived.is_(False)).group_by(p.status)).mappings()
+    ).select_from(s.prospect).where(p.archived.is_(False), visible(s.prospect)).group_by(p.status)).mappings()
     return as_json([dict(row) for row in sums])
 
 
@@ -490,11 +536,11 @@ def workload(sc: Scope = Depends(scope), person: int | None = Query(None, ge=1),
     )).all())
     a, e = s.assignment.c, s.employee.c
     assign_filter = [
-        a.archived.is_(False), a.status.in_(("disetujui", "berakhir")),
+        a.archived.is_(False), a.status.in_(("disetujui", "berakhir")), visible(s.assignment),
         a.order_id.in_(order_ids(sc, False)), a.start_on <= end, a.end_on >= start,
     ]
     people = conn.execute(select(e.id, e.name, e.daily_hours).where(
-        e.archived.is_(False), *([e.id == person] if person else [e.id.in_(select(a.employee_id).where(*assign_filter))]),
+        e.archived.is_(False), visible(s.employee), *([e.id == person] if person else [e.id.in_(select(a.employee_id).where(*assign_filter))]),
         *([e.name.icontains(person_name.strip(), autoescape=True)] if person_name.strip() else []),
     ).order_by(e.name).limit(100)).mappings().all()
     ids = [r["id"] for r in people]

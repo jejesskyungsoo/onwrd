@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  Activity, ArrowRight, BarChart3, CalendarDays, ChartNoAxesCombined, ClipboardList, FileSpreadsheet,
+  Activity, ArrowRight, BarChart3, CalendarDays, ChartNoAxesCombined, ClipboardList,
   Gauge, Layers, SlidersHorizontal, TrendingUp,
 } from "lucide-react";
 import { api, date, link, money, month, number, percentage, query, today, useRequest } from "./api";
@@ -8,6 +8,7 @@ import { portfolioNames, tabsFor } from "./navigation";
 import { Heading, ModuleTabs, ResourcePanel } from "./modules";
 import { PersonnelWorkload } from "./personnel";
 import { FteWorkload } from "./fte-workload";
+import { ActualWorkload, DashboardDrafts, PersonnelSchedule, registrationLabels } from "./work-display";
 import { Banner, Dialog, Download, Empty, Field, Loading, Reference } from "./ui";
 
 const yearNow = Math.max(2026, Number(today().slice(0, 4)));
@@ -166,7 +167,7 @@ function DashboardMetrics({ data, filters, meta }) {
   const fin = data.financial;
   const workload = data.workload;
   const retained = total(fin?.source.filter((row) => row.currency === "IDR"), "retained_total");
-  const periodTransactions = fin?.source.filter((row) => row.currency === "IDR") || [];
+  const counts = operations.registration_counts || {};
   return <>
     <div className="stats-grid">
       {fin && <Stat label="Transaksi sumber (IDR)" icon={BarChart3} value={money(retained)} foot="Tinjau nilai sumber" href={link("revenue", filters)} tone="blue" />}
@@ -176,9 +177,18 @@ function DashboardMetrics({ data, filters, meta }) {
         foot={operations.verified_completions ? number(operations.verified_completions) + " tahap dengan target" : "Belum ada tahap terverifikasi"}
         href={meta.resources.project_stages ? link("tracking") : null} tone="orange" />
       {workload && <Stat label="Jam aktual disetujui" icon={Gauge} value={number(workload.actual)}
-        foot={workload.reference_hours == null ? "Belum ada data baseline pada periode" : number(workload.reference_hours) + " jam di baseline sumber"}
-        href={link("workload", { tab: "workload_reference" })} tone="purple" />}
+        foot="Lihat FTE aktual per personel" href={link("workload", { ...data.workload_rank_period, unit_name: filters.unit === "semua" ? "" : filters.unit, portfolio_code: filters.portfolio })} tone="purple" />}
     </div>
+    <section className="card panel stack">
+      <h2>Monitoring pekerjaan</h2>
+      <div className="registration-overview">
+        {["belum_mulai", "aktif", "historis"].map(state => <a className="registration-item"
+          key={state} href={link("tracking", { from: filters.from, to: filters.to, portfolio: filters.portfolio, unit: filters.unit, customer_id: filters.customer_id, pic_id: filters.pic_id, status: filters.status, registration: state })}>
+          <span>{registrationLabels[state]}</span><strong>{number(counts[state] ?? 0)}</strong>
+        </a>)}
+      </div>
+      <p className="muted">{number(operations.active_overdue)} pekerjaan aktif melewati target · {number(operations.active_due_soon)} jatuh tempo dalam 7 hari.</p>
+    </section>
     <div className="overview-grid">
       {fin ? <HistoricalChart financial={fin} filters={filters} /> : <Priority items={operations.priorities} canIssues={Boolean(meta.resources.issues)} />}
       <Portfolio metrics={data} filters={filters} />
@@ -189,17 +199,33 @@ function DashboardMetrics({ data, filters, meta }) {
         <div className="card-head"><div><h2>Ringkasan finansial</h2><p>Realisasi dan rencana pada periode terpilih.</p></div></div>
         <dl className="finance-summary">
           {fin && <><div><dt>Realisasi pendapatan</dt><dd>{money(fin.actual)}</dd></div>
-            <div><dt>Capaian RKAP</dt><dd>{percentage(fin.achievement)}</dd></div></>}
+            <div><dt>Capaian RKAP</dt><dd>{percentage(fin.achievement)}</dd></div>
+            <div><dt>Saldo invoice terbit</dt><dd>{money(data.invoice_balance)}</dd></div></>}
           {data.pad && <><div><dt>PAD aktual disetujui</dt><dd>{money(data.pad.actual)}</dd></div>
             <div><dt>Prognosa PAD terbuka</dt><dd>{money(data.pad.forecast)}</dd></div></>}
         </dl>
       </section>}
     </div>
+    {(data.workload_rank_period || data.competency_expiration) && <div className="overview-grid">
+      {data.workload_rank_period && <section className="card panel stack">
+        <h2>FTE aktual tertinggi</h2>
+        <p className="muted">{date(data.workload_rank_period.from)} – {date(data.workload_rank_period.to)}</p>
+        {data.top_workload.length ? <ol className="personnel-facts">{data.top_workload.map(row =>
+          <li key={row.id}><a className="text-link" href={link("workload", { ...data.workload_rank_period, person: row.id })}>{row.name}</a>
+            {" · " + number(row.actual_fte) + " FTE · " + number(row.order_count) + " pekerjaan"}</li>)}</ol> :
+          <p className="muted">Belum ada jam aktual yang disetujui untuk periode ini.</p>}
+      </section>}
+      {data.competency_expiration && <section className="card panel stack">
+        <h2>Masa berlaku kompetensi</h2>
+        <div>{number(data.competency_expiration.upcoming)} kompetensi berakhir dalam 30 hari.</div>
+        <a className="text-link" href={link("personnel", { tab: "competencies" })}>Lihat kompetensi <ArrowRight size={14} /></a>
+      </section>}
+    </div>}
   </>;
 }
 
 export function Dashboard({ route, meta, user }) {
-  const [filters, setFilters] = useState(() => initial(route));
+  const [filters, setFilters] = useState(() => ({ ...initial(route), unit: route.filters.unit || "semua" }));
   const scopeQuery = query(filters);
   const { data, error, loading } = useRequest("/analytics/dashboard" + scopeQuery);
   const canExport = ["admin", "manager", "coordinator", "finance"].includes(user.role);
@@ -207,7 +233,8 @@ export function Dashboard({ route, meta, user }) {
     <Heading title="Ringkasan Kinerja" subtitle="Bidang Inspeksi Umum · PT SUCOFINDO Cabang Semarang">
       {canExport && <Download href={"/export/report" + scopeQuery}>Ekspor laporan</Download>}
     </Heading>
-    <ScopeFilters filters={filters} onChange={setFilters} financial={Boolean(meta.resources.revenue_ledger)} />
+    <ScopeFilters filters={filters} onChange={setFilters} financial={Boolean(meta.resources.orders)} />
+    {meta.resources.orders && <DashboardDrafts key={scopeQuery} filters={filters} />}
     {error ? <Banner tone="error">{error}</Banner> : data ? <DashboardMetrics data={data} filters={filters} meta={meta} /> : loading && <Loading />}
   </div>;
 }
@@ -371,75 +398,20 @@ export function ReportsPage({ route, meta, user, item }) {
   </div>;
 }
 
-function Heatmap({ result }) {
-  const days = result.people[0]?.days || [];
-  return <section className="card heatmap">
-    <div className="card-head"><div><h2>Heatmap beban kerja</h2><p>Jam aktual disetujui / kapasitas harian. Arahkan kursor untuk jam rencana.</p></div></div>
-    {!result.calendar_complete && <div className="panel"><Banner>Kalender kerja belum lengkap. Kapasitas pada tanggal yang belum dikonfigurasi ditampilkan sebagai kosong.</Banner></div>}
-    {!days.length ? <Empty title="Belum ada penugasan pada periode">Pilih personel atau tambahkan penugasan yang disetujui.</Empty> :
-      <ResultTable headers={["Personel", ...days.map((cell) => date(cell.day))]} records={result.people} render={(row) => [
-        <div key={row.id}><strong>{row.name}</strong>{row.fte.map((metric) => <small className="subline" key={metric.month}>{month(metric.month.slice(0, 7))} · FTE {number(metric.fte)}</small>)}</div>,
-        ...row.days.map((cell) => {
-          const utilization = cell.utilization;
-          return <span key={cell.day} className={"heat-cell " + (cell.overload ? "overload" : cell.actual != null ? "allocated" : "")}
-            title={"Rencana " + number(cell.planned) + " jam · Aktual " + number(cell.actual) + " jam · Kapasitas " + number(cell.capacity) + " jam · Sisa dari rencana " + number(cell.remaining) + " jam · Utilisasi " + percentage(utilization)}>
-            {number(cell.actual)} / {number(cell.capacity)}
-          </span>;
-        }),
-      ]} />}
-  </section>;
-}
-
-function WorkloadHoursFilter({ filters, onApply }) {
-  const [draft, setDraft] = useState(filters);
-  const change = (field, value) => setDraft(previous => ({ ...previous, [field]: value }));
-  return <form className="card panel stack" onSubmit={event => {
-    event.preventDefault();
-    onApply({ ...draft, portfolio: (draft.portfolio || "").trim().toUpperCase(), person_name: (draft.person_name || "").trim() });
-  }} aria-label="Filter jam kerja">
-    <div className="field-grid personnel-filters">
-      <Field label="Dari"><input type="date" value={draft.from || ""} onChange={e => change("from", e.target.value)} /></Field>
-      <Field label="Sampai"><input type="date" value={draft.to || ""} onChange={e => change("to", e.target.value)} /></Field>
-      <Field label="Portofolio"><input type="text" placeholder="Mis. PIK" maxLength={4}
-        value={draft.portfolio || ""} onChange={e => change("portfolio", e.target.value)} /></Field>
-      <Field label="Nama personel"><input type="search" placeholder="Ketik nama pegawai" maxLength={120}
-        value={draft.person_name || ""} onChange={e => change("person_name", e.target.value)} /></Field>
-    </div>
-    <button type="submit" className="button primary">Terapkan</button>
-  </form>;
-}
-
 export function WorkloadPage(props) {
   const { route, item, meta } = props;
   const [revision, setRevision] = useState(0);
-  const panels = {
-    ...(meta.resources.fte_observations ? {
-      personnel_workload: <FteWorkload key={(route.filters.q || "") + "|" + (route.filters.month || "")}
-        initialName={route.filters.q} initialMonth={route.filters.month} revision={revision} />,
-    } : {}),
-    ...(meta.resources.assignments ? {
-      staff_assignments: <PersonnelWorkload key={route.filters.person || "all"} initialPerson={route.filters.person} />,
-    } : {}),
-  };
-  const tabs = tabsFor.workload.filter(([name]) => meta.resources[name] || panels[name]);
-  const activeTab = tabs.find(([name]) => name === route.filters.tab) || tabs[0];
-  const showingHours = Boolean(activeTab) && !["fte_observations", "personnel_workload", "staff_assignments"].includes(activeTab[0]);
-  const startMonth = today().slice(0, 7);
-  const [filters, setFilters] = useState(() => ({ ...monthRange(startMonth), portfolio: route.filters.portfolio || "" }));
-  const result = useRequest(showingHours ? "/analytics/workload" + query(filters) : null, revision);
+  const initial = route.filters;
+  const panels = {};
+  if (meta.resources.activities) panels.actual_workload = <ActualWorkload key={query(initial)} initial={initial} revision={revision} />;
+  if (meta.resources.assignments) {
+    panels.personnel_schedule = <PersonnelSchedule key={initial.person || "all"} initialPerson={initial.person} />;
+    panels.staff_assignments = <PersonnelWorkload key={initial.person || "all"} initialPerson={initial.person} />;
+  }
+  if (meta.resources.fte_observations) panels.source_workload = <FteWorkload key={query(initial)}
+    initialName={initial.q} initialMonth={initial.month} revision={revision} />;
   return <div className="page-stack">
     <Heading title={item[1]} subtitle={item[4]} />
-    {showingHours && <>
-      <WorkloadHoursFilter filters={filters} onApply={setFilters} />
-      {result.error ? <Banner tone="error">{result.error}</Banner> : !result.data ? <Loading /> : <>
-        <div className="stats-grid">
-          <Stat label="Jam rencana" icon={CalendarDays} value={number(result.data.summary.planned)} />
-          <Stat label="Jam aktual disetujui" icon={Gauge} value={number(result.data.summary.actual)} tone="teal" />
-          <Stat label="Jam baseline dari workbook" icon={FileSpreadsheet} value={number(result.data.summary.reference_hours)} tone="purple" />
-        </div>
-        <Heatmap result={result.data} />
-      </>}
-    </>}
-    <ModuleTabs {...props} options={tabs} panels={panels} onChange={() => setRevision((v) => v + 1)} />
+    <ModuleTabs {...props} options={tabsFor.workload} panels={panels} onChange={() => setRevision(v => v + 1)} />
   </div>;
 }

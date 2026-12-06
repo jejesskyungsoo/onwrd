@@ -174,7 +174,7 @@ def test_personnel_assignment_workload_calendar_and_issues(client):
     assert client.post(f"{R}assignments/{planned['id']}/actions/approve", json={"version": 1}).status_code == 409
     create(client, "competencies", employee_id=person["id"], name="Kompetensi A", certificate_no="QA-BREVET",
            issued_on=(day0 - timedelta(days=100)).isoformat(), expires_on=(day0 + timedelta(days=100)).isoformat())
-    planned = action(client, "assignments", planned, "approve")
+    planned = action(client, "assignments", planned, "approve", reason="Kelebihan kapasitas diizinkan untuk QA")
     create(client, "calendar_days", day=start, description="Hari kerja QA", is_workday=True)
     create(client, "calendar_days", day=end, description="Hari kerja QA", is_workday=True)
     create(client, "fte_parameters", name="Parameter QA", month=day0.replace(day=1).isoformat(), monthly_hours=160, notes="QA")
@@ -286,6 +286,8 @@ def test_source_ledger_signed_values_duplicate_review_and_currency(client, tmp_p
     assert ok(client.get(R + "revenue_ledger"))["total"] == 0
     assert ingest(path, "revenue")["negative_rows"] == 1
     assert ingest(path, "revenue")["state"] == "already_imported"
+    semarang = ok(client.get(R + "org_units", params={"f_code": "SEMARANG"}))["items"][0]["id"]
+    assert ok(client.get(R + "revenue_ledger", params={"f_unit_id": semarang}))["total"] == 4
     before = ok(client.get(A + "revenue"))
     raw = {row["currency"]: row for row in before["source"]}
     assert Decimal(raw["IDR"]["source_total"]) == 220 and Decimal(raw["IDR"]["retained_total"]) == 100

@@ -61,12 +61,13 @@ function Login({ authenticate }) {
 function Shell({ user, meta, logout }) {
   const [route, setRoute] = useState(position);
   const [navOpen, setNavOpen] = useState(false);
+  const [groupOverride, setGroupOverride] = useState(null);
   const [profile, setProfile] = useState(false);
   const [password, setPassword] = useState(false);
   const sections = groups.map((group) => ({ ...group, pages: visibleGroup(group, meta.resources, user.role) }))
     .filter((group) => group.pages.length);
   useEffect(() => {
-    const listener = () => { setRoute(position()); setNavOpen(false); };
+    const listener = () => { setRoute(position()); setNavOpen(false); setGroupOverride(null); };
     window.addEventListener("hashchange", listener);
     return () => window.removeEventListener("hashchange", listener);
   }, []);
@@ -85,11 +86,25 @@ function Shell({ user, meta, logout }) {
         <Mark small /><span>INSPEKSI UMUM</span>
       </a>
       <nav aria-label="Menu utama">
-        {sections.map((group) => <div className="nav-group" key={group.name}>
-          <span>{group.name}</span>
-          {group.pages.map(([page, name, Icon]) => <a key={page} href={link(page)} aria-current={page === route.page ? "page" : undefined}
-            className={page === route.page ? "nav-active" : ""}><Icon size={17} strokeWidth={1.8} /> <span>{name}</span></a>)}
-        </div>)}
+        {sections.map((group) => {
+          const open = groupOverride === null ? group.name === currentGroup?.name : groupOverride === group.name;
+          const [singlePage, , GroupIcon] = group.pages[0];
+          return <div className="nav-group" key={group.name}>
+            {group.pages.length === 1 ?
+              <a href={link(singlePage)} aria-current={singlePage === route.page ? "page" : undefined}
+                className={singlePage === route.page ? "nav-active" : ""}><GroupIcon size={17} /> {group.name}</a> :
+              <>
+                <button type="button" className="nav-group-button" aria-expanded={open}
+                  onClick={() => setGroupOverride(open ? "" : group.name)}>
+                  <GroupIcon size={17} strokeWidth={1.8} /><span>{group.name}</span><ChevronDown size={14} />
+                </button>
+                {open && <div className="nav-subpages">
+                  {group.pages.map(([page, name, Icon]) => <a key={page} href={link(page)} aria-current={page === route.page ? "page" : undefined}
+                    className={page === route.page ? "nav-active" : ""}><Icon size={17} strokeWidth={1.8} /><span>{name}</span></a>)}
+                </div>}
+              </>}
+          </div>;
+        })}
       </nav>
       <div className="sidebar-foot"><i /> <span>PT SUCOFINDO<br /><small>Cabang Semarang</small></span></div>
     </aside>

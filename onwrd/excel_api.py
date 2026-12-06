@@ -21,7 +21,7 @@ from .records import create, find_labels, get_records, resource_for
 router = APIRouter(tags=["excel"])
 MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 TABLES = {"orders", "products", "revenue_targets"}
-RESULT_LIMIT = 20000
+RESULT_LIMIT = s.RECORD_EXPORT_LIMIT
 
 
 def write_rows(workbook, title, headers, rows):

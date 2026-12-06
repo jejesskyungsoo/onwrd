@@ -7,18 +7,19 @@ import { api, date, link, money, month, number, query, today, useRequest } from 
 import { portfolioNames, roleNames, tabsFor } from "./navigation";
 import { catalogFilters, OrderTeamEditor, PersonnelWorkload, teamPayload } from "./personnel";
 import { Banner, Dialog, Download, Empty, Field, formatCell, Loading, Reference, Tag } from "./ui";
+import { OrderBilling, TkdnTargets, registrationLabels } from "./work-display";
 
 const importable = ["orders", "products", "revenue_targets"];
 const columns = {
-  orders: ["erp_no", "title", "customer_id", "portfolio_id", "received_on", "source_seen_on", "target_on", "status"],
+  orders: ["erp_no", "title", "customer_id", "portfolio_id", "unit_id", "received_on", "target_on", "status"],
   applications: ["number", "order_id", "regulator_status", "received_on", "uploaded_on", "target_on"],
   products: ["name", "brand", "model", "order_id", "actual_tkdn", "status"],
   project_stages: ["sequence", "name", "order_id", "pic_id", "target_on", "status"],
   documents: ["name", "order_id", "required", "applicable", "due_on", "status"],
   issues: ["title", "order_id", "pic_id", "category", "due_on", "status"],
   assignments: ["letter_no", "employee_id", "order_id", "assignment_role", "start_on", "end_on", "status"],
-  pad: ["reference", "order_id", "forecast_amount", "forecast_on", "actual_amount", "status"],
-  certificates: ["number", "product_id", "tkdn", "issued_on", "expires_on", "expiry_status"],
+  pad: ["reference", "order_id", "forecast_amount", "forecast_on", "actual_amount", "issued_on", "status"],
+  certificates: ["number", "order_id", "result_type", "issued_on", "expires_on", "expiry_status"],
   employees: ["name", "npp", "unit", "position", "daily_hours"],
   competencies: ["employee_id", "name", "category", "issued_on", "expires_on", "source_status"],
   workload_reference: ["source_person", "order_id", "employee_id", "month", "reported_hours", "reported_fte"],
@@ -43,6 +44,7 @@ const links = {
     ["products", "products", "order_id", "Produk"],
     ["tracking", "project_stages", "order_id", "Tahap pekerjaan"],
     ["documents", "documents", "order_id", "Checklist"],
+    ["certificates", "certificates", "order_id", "Laporan & sertifikat"],
     ["issues", "issues", "order_id", "Kendala"],
     ["assignments", "assignments", "order_id", "Penugasan"],
     ["pad", "pad", "order_id", "PAD"],
@@ -51,7 +53,8 @@ const links = {
   customers: [["orders", "orders", "customer_id", "Histori order"], ["customers", "contacts", "customer_id", "Kontak"], ["revenue", "revenue_ledger", "customer_id", "Transaksi sumber"]],
   employees: [["personnel", "competencies", "employee_id", "Kompetensi"], ["assignments", "assignments", "employee_id", "Penugasan"]],
   invoices: [["invoices", "payments", "invoice_id", "Pembayaran"], ["invoices", "invoice_allocations", "invoice_id", "Alokasi PAD"]],
-  project_stages: [["tracking", "stage_history", "stage_id", "Riwayat perubahan"]],
+  project_stages: [["tracking", "stage_history", "stage_id", "Riwayat perubahan"],
+    ["documents", "documents", "stage_id", "Dokumen bukti tahap"]],
   workflows: [["master", "workflow_steps", "workflow_id", "Tahap workflow"], ["master", "document_templates", "workflow_id", "Template dokumen"]],
   prospects: [["prospects", "followups", "prospect_id", "Tindak lanjut"], ["prospects", "quotations", "prospect_id", "Surat penawaran"]],
   documents: [["documents", "document_revisions", "document_id", "Versi dokumen"]],
@@ -59,7 +62,8 @@ const links = {
   pad: [["pad", "pad_history", "pad_id", "Riwayat PAD"]],
 };
 const titles = Object.fromEntries([
-  ["start", "Mulai tahap"], ["complete", "Selesaikan tahap"], ["reopen", "Buka kembali"], ["skip", "Lewati tahap opsional"],
+  ["start", "Mulai tahap"], ["complete", "Selesaikan tahap"], ["next", "Lanjut tahap"],
+  ["confirm-work", "Konfirmasi sudah dikerjakan"], ["issue", "Catat atau koreksi PAD terbit"], ["reopen", "Buka kembali"], ["skip", "Lewati tahap opsional"],
   ["approve", "Setujui"], ["request-revision", "Minta revisi"], ["close", "Tutup kendala"], ["end", "Akhiri penugasan"],
   ["publish", "Publikasikan workflow"], ["clone", "Salin menjadi draf"], ["submit", "Ajukan"], ["review", "Tandai ditinjau"],
   ["return", "Kembalikan"], ["void", "Batalkan tagihan"], ["recognize", "Akui pendapatan"],
@@ -68,17 +72,17 @@ const titles = Object.fromEntries([
 ]);
 const actionRoles = {
   workflows: ["admin"], project_stages: ["admin", "coordinator", "pic"],
-  documents: ["admin", "reviewer"], issues: ["admin", "coordinator", "pic"], assignments: ["admin", "coordinator"],
+  documents: ["admin", "reviewer"], issues: ["admin", "coordinator", "pic"], assignments: ["admin", "coordinator", "pic"],
   activities: ["admin", "coordinator"], pad: ["admin", "finance", "coordinator"], invoices: ["admin", "finance"],
   revenue_actuals: ["admin", "finance"], revenue_forecasts: ["admin", "finance"], prospects: ["admin", "bd"],
 };
 const stateActions = {
   workflows: { draf: ["publish", "clone"], aktif: ["clone"], digantikan: ["clone"] },
-  project_stages: { menunggu: ["start"], berjalan: ["complete"], selesai: ["reopen"], dilewati: ["reopen"] },
+  project_stages: { menunggu: ["start"], berjalan: ["next", "complete"], selesai: ["reopen"], dilewati: ["reopen"] },
   documents: { diterima: ["approve", "request-revision"], disetujui: ["request-revision"] },
-  issues: { terbuka: ["close"] }, assignments: { draf: ["approve"], disetujui: ["end"] },
+  issues: { terbuka: ["close"] }, assignments: { draf: ["approve"], disetujui: ["confirm-work", "end"], berakhir: ["confirm-work"] },
   activities: { diajukan: ["approve", "return"], disetujui: ["return"], dikembalikan: ["approve"] },
-  pad: { draf: ["submit"], diajukan: ["review", "return"], ditinjau: ["approve", "return"], disetujui: ["return"], dikembalikan: ["submit"] },
+  pad: { draf: ["submit"], diajukan: ["review", "return"], ditinjau: ["approve", "return"], disetujui: ["issue", "return"], dikembalikan: ["submit"] },
   invoices: { terbit: ["void"] }, revenue_actuals: { draf: ["recognize"] },
   revenue_forecasts: { draf: ["validate"], divalidasi: ["reconcile"] },
   prospects: { menang: ["convert"] },
@@ -103,9 +107,10 @@ export function canEdit(name, row, spec) {
 }
 
 function availableActions(name, row, role, spec) {
-  if (row.archived) return [];
+  if (row.archived || (name === "project_stages" && ["Open ERP", "Open ERP dan pencatatan SIINas"].includes(row.name))) return [];
   const choices = actionRoles[name]?.includes(role) ? stateActions[name]?.[row.status] || [] : [];
   const result = choices.filter((action) => (name !== "pad" || role !== "coordinator" || action === "submit")
+    && (name !== "assignments" || role !== "pic" || action === "confirm-work")
     && (name !== "prospects" || !row.converted_order_id));
   if (name === "project_stages" && row.optional && choices.some((action) => action === "start" || action === "complete")) {
     result.push("skip");
@@ -142,11 +147,25 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange,
   const [team, setTeam] = useState(() => editing ? initialTeam : seed?.pic_id ? [{ employee_id: seed.pic_id, role: "PIC" }] : []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [products, setProducts] = useState([]);
   const orderForm = name === "orders";
-  const editable = spec.fields.filter((f) => f.editable && (!orderForm ||
-    (f.name !== "pic_id" && (!editing || !["erp_no", "service_id", "portfolio_id"].includes(f.name)))));
+  const service = useRequest(orderForm && values.service_id ? "/records/services/" + values.service_id : null);
+  const surveyFields = ["survey_end_planned_on", "survey_end_actual_on", "documents_ready_on"];
+  const pivot = ["portfolio_id", "subportfolio_id", "service_id"];
+  const fieldOrder = field => {
+    const index = pivot.indexOf(field.name);
+    return index < 0 ? spec.fields.indexOf(field) + 3 : index;
+  };
+  const editable = spec.fields.filter(f => f.editable && (!orderForm || (
+    f.name !== "pic_id" && (!row?.erp_no || f.name !== "erp_no") &&
+    (!editing || !["service_id", "portfolio_id"].includes(f.name)) &&
+    (!surveyFields.includes(f.name) || service.data?.item.code === "PIK-TKDN")
+  )) && !(name === "certificates" && f.name === "expires_on" && values.validity !== "berlaku_sampai"))
+    .sort((a, b) => orderForm ? fieldOrder(a) - fieldOrder(b) : 0);
   const setField = (field, value) => setValues(old => ({ ...old,
-    ...(field === "service_id" ? { work_type_id: "", catalog_product_id: "" } : {}),
+    ...(field === "portfolio_id" && orderForm ? { subportfolio_id: "", service_id: "" } : {}),
+    ...(field === "subportfolio_id" && orderForm && !editing ? { service_id: "" } : {}),
+    ...(pivot.includes(field) && orderForm ? { work_type_id: "", catalog_product_id: "" } : {}),
     ...(name === "products" && field === "order_id" ? { catalog_product_id: "" } : {}),
     [field]: value,
   }));
@@ -159,7 +178,9 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange,
       if (!editing && (value === "" || value === null || value === undefined) && !field.required) continue;
       data[field.name] = value === "" ? null : value;
     }
+    if (name === "certificates" && editing && values.validity !== "berlaku_sampai" && row.expires_on) data.expires_on = null;
     if (orderForm) {
+      if (!editing && products.length) data.products = products.map(name => ({ name: name.trim() }));
       if (team.some(member => !member.employee_id)) {
         setError("Pilih personel pada setiap baris tim atau hapus baris yang belum diisi.");
         return;
@@ -181,15 +202,29 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange,
   return <form className="stack" onSubmit={submit}>
     {error && <Banner tone="error">{error}</Banner>}
     <div className="field-grid">
-      {editable.map((field) => <Field key={field.name} label={field.label} required={field.required}>
+      {editable.map(definition => {
+        const field = definition.name === "expires_on" && name === "certificates" ? { ...definition, required: true } : definition;
+        return <Field key={field.name} label={field.label} required={field.required}>
         <DefaultInput name={name} field={field} value={values[field.name]} onChange={(value) => setField(field.name, value)}
           filters={catalogFilters(field.name, values)}
           initialLabel={String(values[field.name]) === String(row?.[field.name]) ? labels?.[field.name]?.[row?.[field.name]] : undefined} />
-      </Field>)}
+      </Field>;
+      })}
       {name === "users" && <Field label={editing ? "Kata sandi baru (opsional)" : "Kata sandi"} required={!editing}>
         <input type="password" autoComplete="new-password" minLength={12} required={!editing} onChange={(event) => setValues((old) => ({ ...old, password: event.target.value }))} />
       </Field>}
     </div>
+    {orderForm && !row?.erp_no && <p className="muted">Kosongkan nomor ERP untuk membuat draf. Isi nomor ERP melalui Edit record setelah order dibuka di ERP.</p>}
+    {orderForm && !editing && <section className="related stack">
+      <div className="button-row"><h3>Jenis produk</h3><button type="button" className="button secondary"
+        disabled={products.length >= 200} onClick={() => setProducts(old => [...old, ""])}><Plus size={16} /> Tambah produk</button></div>
+      {products.map((product, index) => <div className="button-row" key={index}>
+        <Field label={"Jenis produk " + (index + 1)} required><input required maxLength={255} value={product}
+          onChange={event => setProducts(old => old.map((value, i) => i === index ? event.target.value : value))} /></Field>
+        <button type="button" className="icon-button" aria-label={"Hapus produk " + (index + 1)}
+          onClick={() => setProducts(old => old.filter((_, i) => i !== index))}><X size={16} /></button>
+      </div>)}
+    </section>}
     {orderForm && ["baru", "berjalan"].includes(values.status || "baru") &&
       <OrderTeamEditor values={values} orderId={row?.id} team={team} onChange={setTeam} />}
     <footer className="dialog-actions"><button type="button" className="button secondary" onClick={onClose}>Batal</button>
@@ -198,7 +233,10 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], onChange,
 }
 
 function ActionForm({ name, row, action, onDone, onCancel }) {
-  const [value, setValue] = useState({ version: row.version });
+  const [value, setValue] = useState(() => ({ version: row.version,
+    ...(action === "confirm-work" ? { worked_on: row.worked_on || today() } : {}),
+    ...(action === "issue" ? { issued_on: row.issued_on || today() } : {}),
+  }));
   const [file, setFile] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -230,10 +268,12 @@ function ActionForm({ name, row, action, onDone, onCancel }) {
         <textarea rows={2} required={reasonActions.includes(action)} maxLength={1000} {...field("reason")} />
       </Field> : null}
     {action === "convert" && <div className="field-grid">
-      <Field label="Nomor order ERP" required><input required {...field("erp_no")} /></Field>
+      <Field label="Nomor order ERP (opsional)"><input {...field("erp_no")} /></Field>
       <Field label="Nomor SPH"><input {...field("quotation_no")} /></Field>
       <Field label="Tanggal masuk"><input type="date" {...field("received_on")} /></Field>
     </div>}
+    {action === "confirm-work" && <Field label="Tanggal aktual dikerjakan" required><input type="date" required max={today()} {...field("worked_on")} /></Field>}
+    {action === "issue" && <Field label="Tanggal PAD terbit" required><input type="date" required max={today()} {...field("issued_on")} /></Field>}
     {action === "reconcile" && <Field label="Realisasi resmi" required>
       <Reference resource={name} field="actual_id" value={value.actual_id} onChange={(id) => setValue({ ...value, actual_id: Number(id) })} />
     </Field>}
@@ -254,14 +294,21 @@ function LinkedDetail({ name, row, resources, revision }) {
   const { data, loading, error } = useRequest(paths[name] || null, revision);
   const available = links[name]?.filter(([, entity]) => resources[entity]) || [];
   return <>
-    {name === "orders" && data?.position && <div className="inline-summary">
-      Posisi proyek <Tag value={data.position} />
+    {name === "orders" && data?.operational_position && <div className="inline-summary">
+      <span>Posisi pekerjaan <Tag value={data.operational_position} /></span>
+      <span><Tag value={registrationLabels[data.registration_state]} /></span>
       {data.source_fte_rows > 0 && <a className="text-link" href={link("workload", {
         tab: "fte_observations", fte_order_id: row.id,
       })}>Lihat FTE sumber</a>}
       {data.position === "Invoicing" && resources.revenue_ledger &&
         <a className="text-link" href={link("invoices", { tab: "revenue_ledger", f_order_no: row.erp_no })}>Lihat bukti invoice</a>}
     </div>}
+    {name === "project_stages" && resources.documents && <p className="muted">Lampiran bukti opsional. Buka Dokumen bukti tahap untuk mengunggah file.</p>}
+    {name === "orders" && data && <>
+      {data.product_types != null && <p className="inline-summary">Jumlah jenis produk <strong>{number(data.product_types)}</strong></p>}
+      <TkdnTargets timing={data.tkdn_schedule} />
+      <OrderBilling billing={data.billing} orderId={row.id} resources={resources} />
+    </>}
     {name === "orders" && (data?.team?.length > 0 || data?.previous_team?.length > 0) && <div className="related">
       <h3>Tim order</h3>
       {data.team.length > 0 && <ul className="personnel-facts">{data.team.map(member =>
@@ -322,7 +369,7 @@ function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved }) {
     setMessage("Perubahan berhasil disimpan.");
   };
   return <Dialog title={mode === "create" ? "Tambah " + spec.title : mode === "edit" ? "Edit " + spec.title : spec.title}
-    subtitle={row ? String(row[spec.label] ?? "#" + row.id) : null} onClose={onClose} wide={name === "orders" && mode !== "detail"}>
+    subtitle={row ? String(row[spec.label] ?? row.draft_no ?? "#" + row.id) : null} onClose={onClose} wide={name === "orders" && mode !== "detail"}>
     {mode === "create" && <EditRecord name={name} spec={spec} seed={seed} onChange={saved} onClose={onClose} />}
     {error && <Banner tone="error">{error}</Banner>}
     {loading && !row && <Loading />}
@@ -422,11 +469,12 @@ function RowTable({ name, spec, rows, labels, show, sort, sortBy }) {
       </th>)}<th scope="col"><span className="sr-only">Aksi</span></th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.id}>
         {fields.map((field, i) => <td key={field.name} className={i === 0 ? "table-lead" : ""}>
-          {field.name === "expiry_status" ? <Tag value={!row.expires_on ? "tidak diketahui" : row.expires_on < today() ? "kedaluwarsa" : "dalam masa berlaku"} /> :
+          {field.name === "expiry_status" ? <Tag value={row.validity === "tanpa_masa_berlaku" ? "tanpa_masa_berlaku" : !row.expires_on ? "belum_diketahui" : row.expires_on < today() ? "kedaluwarsa" : "dalam masa berlaku"} /> :
+            name === "orders" && field.name === "erp_no" ? (row.erp_no || row.draft_no || "—") :
             field.name === "amount" && name === "revenue_ledger" ? number(row.amount) :
               formatCell(field, row[field.name], labels)}
         </td>)}
-        <td><button className="icon-button row-more" aria-label={"Lihat detail " + (row[spec.label] || row.id)} onClick={() => show(row.id)}><MoreHorizontal size={20} /></button></td>
+        <td><button className="icon-button row-more" aria-label={"Lihat detail " + (row[spec.label] || row.draft_no || row.id)} onClick={() => show(row.id)}><MoreHorizontal size={20} /></button></td>
       </tr>)}</tbody>
     </table>
   </div>;
@@ -569,11 +617,13 @@ export function ResourcePanel({ name, route, meta, user, onChange }) {
       <div className="button-row">
         {name === "prospects" && <button className="button secondary" onClick={() => setBoard(!board)}>{board ? <List size={16} /> : <LayoutGrid size={16} />}
           {board ? "Tabel" : "Kanban"}</button>}
-        <Download href={"/export/records/" + name + query(common)} />
+        {!(data?.total > (meta.export_limit ?? 20000)) && <Download href={"/export/records/" + name + query(common)} />}
         {spec.creatable && importable.includes(name) && <button className="button secondary" onClick={() => setImportOpen(true)}><Upload size={16} /> Impor</button>}
         {spec.creatable && <button className="button primary" onClick={() => { setOpened(null); setNewRecord(true); }}><Plus size={17} /> Tambah</button>}
       </div>
     </div>
+    {!board && <div className="export-limit"><small>Batas ekspor {number(meta.export_limit ?? 20000)} record.</small>
+      {data?.total > (meta.export_limit ?? 20000) && <strong> Persempit filter untuk mengunduh file.</strong>}</div>}
     <InlineOverview name={name} revision={revision} />
     {name === "fte_observations" && route.page === "workload" && <SourceFteSummary filters={common} revision={revision} />}
     {!board && <div className="table-tools">
@@ -608,7 +658,8 @@ export function ResourcePanel({ name, route, meta, user, onChange }) {
       </button>)}</div>}
     {timeline ? <div className="panel stack">
       {tracking.data && <div className="button-row">
-        <span>Posisi proyek <Tag value={tracking.data.position} /></span>
+        <span>Posisi pekerjaan <Tag value={tracking.data.operational_position} /></span>
+        {tracking.data.invoiced && <Tag value="Invoicing tercatat" />}
         {tracking.data.can_activate && <button className="button secondary" disabled={trackingBusy} onClick={activate}>Siapkan tahapan</button>}
       </div>}
       {(tracking.error || trackingError) && <Banner tone="error">{tracking.error || trackingError}</Banner>}
@@ -650,30 +701,51 @@ export function ModuleTabs({ route, meta, user, item, onChange, options, panels 
 
 function ProjectPositions({ route }) {
   const [portfolio, setPortfolio] = useState(route.filters.portfolio || "");
+  const [registration, setRegistration] = useState(route.filters.registration || "");
+  const [unit, setUnit] = useState(route.filters.unit || "semua");
   const [invoiced, setInvoiced] = useState(false);
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
-  const { data, error, loading } = useRequest("/project-progress" + query({ portfolio, invoiced, q: search, offset }));
+  const units = useRequest("/units").data || [];
+  const { from, to, customer_id, pic_id, status } = route.filters;
+  const { data, error, loading } = useRequest("/project-progress" + query({
+    portfolio, unit, registration, invoiced, q: search, offset, from, to, customer_id, pic_id, status,
+  }));
+  const canBill = Boolean(data?.items.some(row => row.billing));
+  const change = setter => event => { setter(event.target.value); setOffset(0); };
   return <section className="card table-card">
     <div className="table-title"><div><h2>Posisi order BIU</h2><span>{data ? number(data.total) + " order" : "Project Tracking"}</span></div></div>
     <div className="table-controls">
       <label className="search"><Search size={17} /><input aria-label="Cari order proyek" placeholder="Nomor order atau pelanggan"
-        value={search} onChange={(event) => { setSearch(event.target.value); setOffset(0); }} /></label>
-      <select aria-label="Portofolio proyek" value={portfolio} onChange={(event) => { setPortfolio(event.target.value); setOffset(0); }}>
+        value={search} onChange={change(setSearch)} /></label>
+      <select aria-label="Portofolio proyek" value={portfolio} onChange={change(setPortfolio)}>
         <option value="">Semua portofolio BIU</option>
-        {["PIK", "KSP", "BTBR", "MIN", "LSI"].map((code) => <option key={code}>{code}</option>)}
+        {Object.keys(portfolioNames).map(code => <option key={code}>{code}</option>)}
+      </select>
+      <select aria-label="Unit proyek" value={unit} onChange={change(setUnit)}>
+        <option value="semua">Semua unit</option>{units.map(name => <option key={name}>{name}</option>)}
+      </select>
+      <select aria-label="Kategori pekerjaan" value={registration} onChange={change(setRegistration)}>
+        <option value="">Semua kategori</option>
+        {Object.entries(registrationLabels).map(([key, title]) => <option value={key} key={key}>{title}</option>)}
       </select>
       <label className="control"><input type="checkbox" checked={invoiced}
-        onChange={(event) => { setInvoiced(event.target.checked); setOffset(0); }} /> Hanya Invoicing</label>
+        onChange={event => { setInvoiced(event.target.checked); setOffset(0); }} /> Hanya Invoicing</label>
     </div>
     {error ? <Banner tone="error">{error}</Banner> : loading && !data ? <Loading /> :
       data?.items.length ? <div className="table-scroll"><table className="data-table">
-        <thead><tr>{["Order", "Pelanggan", "Pekerjaan", "Portofolio", "Tanggal referensi", "Posisi", "Tahapan"].map((name) =>
-          <th key={name} scope="col">{name}</th>)}</tr></thead>
-        <tbody>{data.items.map((row) => <tr key={row.id}>
-          <td><a className="text-link" href={link("orders", { id: row.id })}>{row.erp_no}</a></td>
+        <thead><tr>{["Order", "Pelanggan", "Pekerjaan", "Portofolio", "Tanggal referensi", "Posisi pekerjaan",
+          ...(canBill ? ["Kesiapan tagih & piutang"] : []), "Tahapan"].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+        <tbody>{data.items.map(row => <tr key={row.id}>
+          <td><a className="text-link" href={link("orders", { id: row.id })}>{row.order_number}</a></td>
           <td>{row.customer}</td><td>{row.title}</td><td>{row.portfolio}</td><td>{date(row.reference_date)}</td>
-          <td><Tag value={row.position} /></td>
+          <td><Tag value={row.operational_position} /><small className="subline">{registrationLabels[row.registration_state]}</small>
+            {row.invoiced && <small className="subline">Invoicing tercatat</small>}</td>
+          {canBill && <td>{row.billing && <>
+            <Tag value={row.billing.ready_to_bill ? "Siap tagih" : "Menunggu tahap draf"} />
+            <small className="subline">Piutang {money(row.billing.receivable)}{row.billing.aging_bucket && " · " + row.billing.aging_bucket}</small>
+            <a className="text-link" href={link("orders", { id: row.id })}>Rincian keuangan</a>
+          </>}</td>}
           <td><a className="text-link" href={link("tracking", { tab: "project_stages", f_order_id: row.id })}>Lihat tahapan</a></td>
         </tr>)}</tbody>
       </table></div> : <Empty title="Order tidak ditemukan" />}
@@ -692,12 +764,12 @@ export function ModulePage(props) {
   const [bulk, setBulk] = useState("");
   return <div className="page-stack">
     <Heading title={item[1]} subtitle={item[4]}>
-      {route.page === "assignments" && meta.resources.fte_observations &&
-        <a className="button secondary" href={link("workload", { tab: "personnel_workload" })}>Beban FTE BIU</a>}
+      {route.page === "assignments" && meta.resources.activities &&
+        <a className="button secondary" href={link("workload")}>FTE aktual BIU</a>}
     </Heading>
-    {route.page === "tracking" && !route.filters.f_order_id && <ProjectPositions key={route.filters.portfolio || "biu"} route={route} />}
+    {route.page === "tracking" && !route.filters.f_order_id && <ProjectPositions key={query(route.filters)} route={route} />}
     {route.page === "applications" && <Banner>Permohonan SIINas memakai nomor dan status regulator dari dokumen permohonan TKDN.</Banner>}
-    {route.page === "certificates" && <Banner>Catatan terbit pada rekap mengikuti data order. Daftar sertifikat memerlukan nomor dan tanggal terbit.</Banner>}
+    {route.page === "certificates" && <Banner>Catat hasil yang sudah terbit pada order. Pilih masa berlaku sesuai laporan atau sertifikat.</Banner>}
     {route.page === "master" && route.filters.tab === "workflows" &&
       <Banner>Workflow TKDN dari workbook tersedia sebagai draf. Validasi jumlah tahap, kalender, dan SLA sebelum publikasi.</Banner>}
     {route.page === "imports" && <>

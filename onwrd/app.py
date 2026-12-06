@@ -5,12 +5,14 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from . import actions, analytics, auth, excel_api, personnel, records, schema as s, workload_fte
-from .biu import invoice_issued, position
-from .common import as_json, fail, log, one
+from . import actions, actual_workload, analytics, auth, excel_api, personnel, records, schema as s, workload_fte
+from .access import visible
+from .order_finance import billing_for_orders
+from .biu import invoice_issued, operational_position, order_number, order_period, position, progress_state, result_order_id
+from .common import as_json, fail, local_today, log, one
 from .config import ROOT, flag
 from .db import connection, transaction
-from .operations import generate_stages
+from .operations import generate_stages, tkdn_schedule
 
 logger = logging.getLogger("onwrd")
 app = FastAPI(title="ONWRD", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
@@ -59,7 +61,7 @@ def order_context(record_id: int, conn=Depends(connection), user=Depends(auth.cu
     r = records.resource_for("orders", user)
     row = one(conn, s.order, record_id, include_archived=True)
     links = [
-        "applications", "products", "project_stages", "documents", "issues", "assignments", "pad", "invoices",
+        "applications", "products", "project_stages", "documents", "issues", "assignments", "pad", "invoices", "certificates",
     ]
     summary = {}
     for name in links:
@@ -68,13 +70,26 @@ def order_context(record_id: int, conn=Depends(connection), user=Depends(auth.cu
             continue
         t = child.table
         archived = [t.c.archived.is_(False)] if child.archive else []
-        summary[name] = conn.scalar(select(func.count()).select_from(t).where(t.c.order_id == record_id, *archived))
+        linked = result_order_id() if t is s.certificate else t.c.order_id
+        summary[name] = conn.scalar(select(func.count()).select_from(t).where(linked == record_id, visible(t), *archived))
     finished = conn.scalar(select(func.count()).select_from(s.stage).where(
         s.stage.c.order_id == record_id, s.stage.c.status == "selesai",
     )) if "project_stages" in summary else None
     result = {"item": records.serialize(r, row), "related_counts": summary, "stages_completed": finished}
     if "project_stages" in summary:
-        result["position"] = conn.scalar(select(position()).where(s.order.c.id == record_id))
+        op, combined, state = conn.execute(select(
+            operational_position(), position(), progress_state(),
+        ).where(s.order.c.id == record_id)).one()
+        result.update(operational_position=op, position=combined, registration_state=state,
+                      tkdn_schedule=tkdn_schedule(conn, row))
+    p, catalog = s.product.c, s.work_catalog.c
+    result["product_types"] = conn.scalar(select(func.count(func.distinct(
+        func.lower(func.trim(func.coalesce(catalog.name, p.name))),
+    ))).select_from(s.product.outerjoin(s.work_catalog, p.catalog_product_id == catalog.id)).where(
+        p.order_id == record_id, p.archived.is_(False), visible(s.product),
+    )) if "products" in summary else None
+    if user["role"] in s.RESOURCES["invoices"].readers:
+        result["billing"] = billing_for_orders(conn, [row], local_today()).get(record_id)
     if user["role"] in s.RESOURCES["fte_observations"].readers:
         result["source_fte_rows"] = conn.scalar(select(func.count()).select_from(s.fte_order_link).where(
             s.fte_order_link.c.order_id == record_id,
@@ -97,7 +112,7 @@ def tracking_template(record_id: int, conn=Depends(connection), user=Depends(aut
     order = one(conn, s.order, record_id)
     observed = conn.execute(select(s.stage).where(s.stage.c.order_id == record_id)).mappings().all()
     by_step = {r["step_id"]: r for r in observed}
-    active = conn.scalar(select(position()).where(s.order.c.id == record_id))
+    active, invoiced, op = conn.execute(select(position(), invoice_issued(), operational_position()).where(s.order.c.id == record_id)).one()
     steps = conn.execute(select(s.workflow_step).where(
         s.workflow_step.c.workflow_id == order["workflow_id"], s.workflow_step.c.archived.is_(False),
     ).order_by(s.workflow_step.c.sequence)).mappings().all() if order["workflow_id"] else []
@@ -105,15 +120,14 @@ def tracking_template(record_id: int, conn=Depends(connection), user=Depends(aut
     for step in steps:
         row = by_step.get(step["id"])
         status = row["status"] if row else "Belum tercatat"
-        if step["milestone"] == "invoicing" and active == "Invoicing":
-            status = "Invoicing"
         rows.append({
             "id": row["id"] if row else None, "step_id": step["id"], "sequence": step["sequence"],
-            "name": step["name"], "optional": step["optional"], "status": status,
+            "name": step["name"], "optional": step["optional"], "status": status, "milestone": step["milestone"],
             "started_on": row["started_on"] if row else None, "target_on": row["target_on"] if row else None,
             "completed_on": row["completed_on"] if row else None,
         })
-    return {"position": active, "rows": rows, "can_activate": order["status"] in {"baru", "berjalan"}
+    return {"position": active, "operational_position": op, "invoiced": invoiced,
+            "rows": rows, "can_activate": order["status"] in {"baru", "berjalan"}
             and user["role"] in s.RESOURCES["project_stages"].writers and any(r["id"] is None for r in rows)}
 
 
@@ -132,33 +146,70 @@ def track_order(record_id: int, user=Depends(auth.current_user)):
 @api.get("/project-progress")
 def project_progress(
     sc: analytics.Scope = Depends(analytics.scope), q: str = Query("", max_length=100),
-    invoiced: bool = False, limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0, le=1000000),
+    invoiced: bool = False, registration: str | None = None,
+    limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0, le=1000000),
     conn=Depends(connection), user=Depends(auth.current_user),
 ):
     records.resource_for("project_stages", user)
     order, customer, portfolio = s.order.c, s.customer.c, s.portfolio.c
     terms = analytics.order_terms(sc)
+    if registration:
+        if registration not in {"draf", "belum_mulai", "aktif", "historis", "selesai", "batal"}:
+            fail("Kategori pencatatan order tidak tersedia.")
+        terms.append(progress_state() == registration)
     if q.strip():
-        terms.append(order.erp_no.icontains(q.strip(), autoescape=True) |
+        terms.append(order_number().icontains(q.strip(), autoescape=True) |
                      customer.name.icontains(q.strip(), autoescape=True))
     if invoiced:
         terms.extend((order.status.not_in(("selesai", "batal")), invoice_issued(order)))
     source = s.order.join(s.customer).join(s.portfolio)
-    effective_date = func.coalesce(order.received_on, order.source_seen_on)
+    effective_date = order_period(order)
     page = conn.execute(select(
         order.id, order.erp_no, order.title, portfolio.code.label("portfolio"),
         customer.name.label("customer"), effective_date.label("reference_date"), position(order).label("position"),
+        operational_position(order).label("operational_position"), progress_state(order).label("registration_state"),
+        order_number().label("order_number"), invoice_issued(order).label("invoiced"), order.contract_value,
+        order.status, order.report_ready_on, order.pic_id,
     ).select_from(source).where(*terms).order_by(
         effective_date.desc().nulls_last(), order.id.desc(),
     ).limit(limit).offset(offset)).mappings().all()
     total = conn.scalar(select(func.count()).select_from(source).where(*terms))
-    return as_json({"items": [dict(row) for row in page], "total": total})
+    items = [dict(row) for row in page]
+    if user["role"] in s.RESOURCES["invoices"].readers:
+        billing = billing_for_orders(conn, items, local_today())
+        for item in items:
+            item["billing"] = billing.get(item["id"])
+    for item in items:
+        item.pop("contract_value")
+    return as_json({"items": items, "total": total})
+
+
+@api.get("/dashboard/drafts")
+def dashboard_drafts(
+    sc: analytics.Scope = Depends(analytics.scope), limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=1000000), conn=Depends(connection), user=Depends(auth.current_user),
+):
+    records.resource_for("orders", user)
+    o, customer = s.order.c, s.customer.c
+    terms = [*analytics.order_terms(sc), o.erp_no.is_(None), o.status != "batal"]
+    rows = conn.execute(select(o, customer.name.label("customer")).select_from(s.order.join(s.customer))
+                        .where(*terms).order_by(o.id.desc()).limit(limit).offset(offset)).mappings().all()
+    return as_json({
+        "items": [{"id": row["id"], "draft_no": row["draft_no"], "customer": row["customer"],
+                   "people": sorted({member["name"] for member in personnel.order_team_rows(conn, row)})}
+                  for row in rows],
+        "total": conn.scalar(select(func.count()).select_from(s.order).where(*terms)),
+    })
 
 
 @api.get("/units")
 def units(user=Depends(auth.current_user), conn=Depends(connection)):
-    records.resource_for("revenue_ledger", user)
-    return conn.execute(select(s.ledger.c.unit).distinct().order_by(s.ledger.c.unit)).scalars().all()
+    records.resource_for("orders", user)
+    historical = set(conn.scalars(select(s.ledger.c.unit).where(visible(s.ledger)).distinct())) if (
+        user["role"] in s.RESOURCES["revenue_ledger"].readers
+    ) else set()
+    names = set(conn.scalars(select(s.unit.c.name).where(s.unit.c.archived.is_(False), visible(s.unit))))
+    return sorted(historical | names)
 
 
 @api.get("/document-checklist")
@@ -166,14 +217,15 @@ def checklist(user=Depends(auth.current_user), conn=Depends(connection)):
     records.resource_for("documents", user)
     c = s.document.c
     pairs = dict(conn.execute(select(c.status, func.count()).where(
-        c.archived.is_(False), c.required.is_(True), c.applicable.is_(True),
+        c.archived.is_(False), c.required.is_(True), c.applicable.is_(True), visible(s.document),
     ).group_by(c.status)).all())
     total = sum(pairs.values())
     valid = pairs.get("disetujui", 0)
     return {"required": total, "approved": valid, "rate": 100 * valid / total if total else None}
 
 
-for route in (auth.router, records.router, actions.router, analytics.router, personnel.router, workload_fte.router, excel_api.router):
+for route in (auth.router, records.router, actions.router, analytics.router, personnel.router,
+              actual_workload.router, workload_fte.router, excel_api.router):
     api.include_router(route)
 app.include_router(api)
 dist = ROOT / "frontend" / "dist"

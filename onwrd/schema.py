@@ -59,6 +59,7 @@ def choice(name, label, options, **kwargs):
 
 
 ALL = "admin manager coordinator pic reviewer finance bd"
+RECORD_EXPORT_LIMIT = 20_000
 OPS = "admin manager coordinator pic reviewer"
 COORD = "admin coordinator"
 EXEC = "admin coordinator pic"
@@ -106,10 +107,21 @@ portfolio = resource("portfolios", "Portofolio", "code", [
     f("code", "Kode", required=True, unique=True, editable=False),
     f("name", "Nama portofolio", required=True, editable=False),
 ], write="", archive=False)
+unit = resource("org_units", "Unit organisasi", "name", [
+    f("code", "Kode unit", required=True, unique=True),
+    f("name", "Nama unit", required=True, unique=True),
+    choice("kind", "Jenis unit", "cabang|up", required=True),
+])
+subportfolio = resource("subportfolios", "Subportofolio", "name", [
+    ref("portfolio_id", "Portofolio", "portfolios", required=True),
+    f("code", "Kode subportofolio", required=True),
+    f("name", "Nama subportofolio", required=True),
+], unique=(("portfolio_id", "code"),))
 customer = resource("customers", "Pelanggan", "name", [
     f("name", "Nama pelanggan", required=True, index=True),
     f("identity_key", "Identitas sumber", unique=True, editable=False, visible=False),
-    f("sector", "Sektor"), f("location", "Lokasi"), f("notes", "Catatan", "memo"),
+    f("sector", "Sektor"), f("location", "Alamat perusahaan"), f("notes", "Catatan", "memo"),
+    ref("unit_id", "Unit pelanggan", "org_units"),
 ], write="admin bd")
 contact = resource("contacts", "Kontak pelanggan", "name", [
     ref("customer_id", "Pelanggan", "customers", required=True),
@@ -118,7 +130,9 @@ contact = resource("contacts", "Kontak pelanggan", "name", [
 ], read=BD, write="admin bd")
 employee = resource("employees", "Personel", "name", [
     f("npp", "NPP", unique=True), f("name", "Nama personel", required=True, index=True),
-    f("unit", "Unit kerja"), f("position", "Jabatan"),
+    f("unit", "Bagian / unit kerja sumber"), f("position", "Jabatan"),
+    ref("unit_id", "Unit organisasi", "org_units"),
+    ref("portfolio_id", "Portofolio utama", "portfolios"),
     f("daily_hours", "Jam kerja per hari", "number"),
     f("workload_capacity", "Kapasitas workload (poin)", "number"),
     f("source_key", "Identitas sumber", unique=True, editable=False, visible=False),
@@ -133,6 +147,7 @@ competency = resource("competencies", "Kompetensi dan pelatihan", "name", [
 ], read=OPS, write=COORD, period="issued_on")
 service = resource("services", "Layanan", "name", [
     ref("portfolio_id", "Portofolio", "portfolios", required=True),
+    ref("subportfolio_id", "Subportofolio", "subportfolios"),
     f("name", "Layanan", required=True), f("code", "Kode layanan", required=True, unique=True),
     f("requires_application", "Menggunakan SIINas", "boolean", required=True, default=False),
     f("description", "Deskripsi", "memo"),
@@ -165,8 +180,9 @@ workflow_step = resource("workflow_steps", "Tahap workflow", "name", [
     f("sla_days", "SLA hari kerja", "integer"), f("sla_verified", "SLA terverifikasi", "boolean", required=True, default=False),
     f("annotation", "Catatan sumber", "memo"),
     f("optional", "Tahap opsional", "boolean", required=True, default=False),
-    choice("milestone", "Fungsi tahap", "umum|open_order|invoicing|close_order", required=True,
-           default="umum", editable=False),
+    choice("milestone", "Fungsi tahap",
+           "umum|open_order|persiapan|pelaksanaan|draft_report|final_result|siap_unggah|unggah_siinas|invoicing|close_order",
+           required=True, default="umum"),
 ], read=OPS, unique=(("workflow_id", "sequence"),))
 document_master = resource("document_templates", "Template dokumen", "name", [
     ref("workflow_id", "Versi workflow", "workflows", required=True),
@@ -211,10 +227,16 @@ workload_policy = resource("workload_policy", "Kebijakan workload personel", "na
 ], read=OPS, archive=False)
 
 order = resource("orders", "Order", "erp_no", [
-    f("erp_no", "Nomor order ERP", required=True, unique=True),
+    f("erp_no", "Nomor order ERP", unique=True),
+    f("draft_no", "Nomor sementara", unique=True, editable=False),
+    f("erp_registered_on", "Tanggal pencatatan ERP", "date", editable=False),
     ref("customer_id", "Pelanggan", "customers", required=True),
     ref("service_id", "Layanan", "services", required=True),
     ref("portfolio_id", "Portofolio", "portfolios", required=True),
+    ref("subportfolio_id", "Subportofolio", "subportfolios"),
+    ref("unit_id", "Unit pekerjaan", "org_units"),
+    f("company_address", "Alamat perusahaan"),
+    f("project_address", "Lokasi proyek"),
     ref("workflow_id", "Versi workflow", "workflows", editable=False),
     ref("pic_id", "PIC utama", "employees"), f("title", "Pekerjaan", required=True),
     ref("work_type_id", "Jenis pekerjaan", "work_catalog"),
@@ -225,6 +247,13 @@ order = resource("orders", "Order", "erp_no", [
     choice("status", "Status", "baru|berjalan|selesai|batal", required=True, default="baru"),
     f("source_origin", "Sumber", editable=False), f("notes", "Catatan", "memo"),
     f("source_seen_on", "Bukti transaksi pertama", "date", editable=False, index=True),
+    f("meeting_on", "Rencana opening meeting", "date"),
+    f("execution_start_on", "Rencana mulai pelaksanaan", "date"),
+    f("execution_end_on", "Rencana akhir pelaksanaan", "date"),
+    f("survey_end_planned_on", "Rencana survei akhir", "date"),
+    f("survey_end_actual_on", "Tanggal aktual survei akhir", "date"),
+    f("documents_ready_on", "Dokumen siap unggah SIINas", "date"),
+    f("report_ready_on", "Draf siap cetak", "date", editable=False),
 ], write=COORD, period="received_on")
 
 order_team = Table(
@@ -277,6 +306,7 @@ document = resource("documents", "Checklist dokumen", "name", [
     ref("order_id", "Order", "orders", required=True),
     ref("product_id", "Produk", "products"),
     ref("template_id", "Template", "document_templates", editable=False, visible=False),
+    ref("stage_id", "Tahap terkait", "project_stages"),
     f("name", "Jenis dokumen", required=True),
     f("required", "Wajib", "boolean", required=True, default=True),
     f("applicable", "Berlaku", "boolean", required=True, default=True),
@@ -301,10 +331,14 @@ issue = resource("issues", "Kendala & SLA", "title", [
     choice("status", "Status", "terbuka|ditutup", required=True, default="terbuka", editable=False),
 ], read=OPS, write=EXEC, period="due_on")
 certificate = resource("certificates", "Sertifikat", "number", [
-    ref("product_id", "Produk", "products", required=True),
-    f("number", "Nomor sertifikat", required=True, unique=True),
+    ref("order_id", "Order hasil pekerjaan", "orders"),
+    ref("product_id", "Produk", "products"),
+    choice("result_type", "Jenis hasil", "sertifikat|laporan", required=True, default="sertifikat"),
+    f("number", "Nomor hasil pekerjaan", required=True, unique=True),
     f("tkdn", "Nilai TKDN (%)", "number"), f("issued_on", "Tanggal terbit", "date", required=True),
     f("expires_on", "Berlaku sampai", "date", index=True),
+    choice("validity", "Masa berlaku", "berlaku_sampai|tanpa_masa_berlaku|belum_diketahui",
+           required=True, default="belum_diketahui"),
     f("evidence", "Referensi file"),
 ], read=OPS, write="admin pic coordinator", period="expires_on")
 
@@ -315,6 +349,7 @@ assignment = resource("assignments", "Penugasan & ST", "letter_no", [
     f("start_on", "Tanggal mulai", "date", required=True, index=True),
     f("end_on", "Tanggal berakhir", "date", required=True),
     f("estimated_hours", "Estimasi jam", "number"),
+    f("worked_on", "Mulai dikerjakan secara aktual", "date", editable=False, index=True),
     choice("status", "Status", "draf|disetujui|berakhir", required=True, default="draf", editable=False),
 ], read=OPS, write=COORD, period="start_on")
 availability = resource("availability", "Cuti dan tugas lain", "reason", [
@@ -342,6 +377,7 @@ pad = resource("pad", "Monitoring PAD", "reference", [
     f("potential", "Nilai potensial (IDR)", "money"),
     f("forecast_amount", "Prognosa (IDR)", "money"), f("forecast_on", "Tanggal prognosa", "date", index=True),
     f("actual_amount", "PAD aktual (IDR)", "money"), f("actual_on", "Tanggal aktual", "date", index=True),
+    f("issued_on", "Tanggal PAD terbit", "date", index=True),
     f("evidence", "Referensi bukti"),
     choice("status", "Status", "draf|diajukan|ditinjau|disetujui|dikembalikan", required=True, default="draf", editable=False),
 ], read=FIN+" coordinator", write="admin finance coordinator", period="forecast_on")
@@ -434,6 +470,9 @@ users = resource("users", "Akun pengguna", "username", [
     choice("role", "Peran", "|".join(ROLE_KEYS), required=True),
     ref("employee_id", "Personel terkait", "employees"),
     f("active", "Aktif", "boolean", required=True, default=True),
+    ref("scope_unit_id", "Cakupan unit", "org_units"),
+    ref("scope_portfolio_id", "Cakupan portofolio", "portfolios"),
+    f("scope_personal", "Hanya data personel terkait", "boolean", required=True, default=False),
     f("password_hash", "Password hash", required=True, editable=False, visible=False),
 ], read=ADMIN, write=ADMIN, archive=False)
 sessions = Table(
@@ -468,6 +507,7 @@ imports = resource("import_runs", "Riwayat impor", "filename", [
     f("summary", "Hasil validasi", "json", required=True, editable=False),
 ], read=ADMIN, write="", archive=False, unique=(("dataset", "sha256"),))
 ledger = resource("revenue_ledger", "Transaksi pendapatan sumber", "invoice_no", [
+    ref("unit_id", "Unit organisasi", "org_units", editable=False),
     f("source_key", "Identitas baris", required=True, unique=True, editable=False, visible=False),
     ref("import_id", "Impor", "import_runs", required=True, editable=False, visible=False),
     f("source_row", "Baris sumber", "integer", required=True, editable=False),

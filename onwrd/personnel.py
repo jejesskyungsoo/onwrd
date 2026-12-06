@@ -9,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Date, Integer, Numeric, and_, exists, func, literal, or_, select, union_all
 
 from . import schema as s
+from .access import visible
+from .actual_workload import actual_work, period
+from .biu import order_number
 from .auth import current_user
 from .common import allowed, as_json, fail, local_today, log, one, parse_field
 from .db import connection
@@ -215,7 +218,7 @@ def order_team_change(conn, body, old=None):
     ids = sorted({row["employee_id"] for row in selected})
     e = s.employee.c
     if ids:
-        enabled = set(conn.scalars(select(e.id).where(e.id.in_(ids), e.archived.is_(False)).order_by(e.id).with_for_update()))
+        enabled = set(conn.scalars(select(e.id).where(e.id.in_(ids), e.archived.is_(False), visible(s.employee)).order_by(e.id).with_for_update()))
         if set(ids) != enabled:
             fail("Tim memuat personel yang sudah diarsipkan atau tidak terdaftar.")
     if not policy(conn)["allow_dual_role"]:
@@ -306,7 +309,7 @@ def responsibility_rows(conn, settings, *, exclude=None, service_id=None, work_t
     p = participation()
     o, serv, catalog, product = s.order.c, s.service.c, s.work_catalog.c, s.product.c
     participants = p.c
-    terms = [o.archived.is_(False)]
+    terms = [o.archived.is_(False), visible(s.order)]
     terms.extend(column == value for column, value in (
         (o.service_id, service_id), (o.work_type_id, work_type_id), (o.status, status),
     ) if value is not None)
@@ -318,7 +321,8 @@ def responsibility_rows(conn, settings, *, exclude=None, service_id=None, work_t
         ))
         terms.append(or_(o.catalog_product_id == catalog_product_id, other_product))
     select_rows = select(
-        *participants, o.erp_no, o.title, o.status, o.service_id, o.work_type_id, o.catalog_product_id,
+        *participants, order_number().label("erp_no"), o.title, o.status, o.service_id, o.work_type_id, o.catalog_product_id,
+        o.report_ready_on,
         o.complexity, o.received_on, o.source_seen_on, o.target_on, serv.name.label("service"), serv.code.label("service_code"),
         catalog.name.label("work_type"),
     ).select_from(p.join(s.order, participants.order_id == o.id).join(
@@ -344,7 +348,7 @@ def responsibility_rows(conn, settings, *, exclude=None, service_id=None, work_t
         active = {ident: [r for r in rows if r["responsible"]] for ident, rows in people.items()}
         active = {ident: rows for ident, rows in active.items() if rows and order["status"] in OPEN}
         weight = order_weight(order["complexity"], settings)
-        shares = allocate(weight, active, settings)
+        shares = allocate(weight, active, settings) if order["report_ready_on"] is None else {}
         for ident, rows in people.items():
             roles = active.get(ident, rows)
             explicit_pic = any(row["source"] != "PIC lama" and role_name(row["role"]) == "PIC" for row in roles)
@@ -390,7 +394,7 @@ def responsibility_rows(conn, settings, *, exclude=None, service_id=None, work_t
 
 def active_people(conn):
     e = s.employee.c
-    return conn.execute(select(e.id, e.name, e.workload_capacity).where(e.archived.is_(False)).order_by(e.name, e.id)).mappings().all()
+    return conn.execute(select(e.id, e.name, e.workload_capacity).where(e.archived.is_(False), visible(s.employee)).order_by(e.name, e.id)).mappings().all()
 
 
 def experience(history, service_id, work_type_id, product):
@@ -445,6 +449,8 @@ def recommendations(request: RecommendationRequest, conn=Depends(connection), us
     start = max(local_today(), request.received_on or local_today())
     end = max(start, request.target_on or start)
     people = active_people(conn)
+    actual_start, actual_end = period(None, None)
+    actual = {item["id"]: item for item in actual_work(conn, actual_start, actual_end)["people"]}
     skills = competence_rows(conn, [row["id"] for row in people])
     rows = defaultdict(list)
     for item in responsibility_rows(conn, cfg, exclude=request.order_id):
@@ -497,6 +503,9 @@ def recommendations(request: RecommendationRequest, conn=Depends(connection), us
                 warnings.append(skill["reason"] or "Syarat kompetensi belum terpenuhi seluruhnya.")
             choices.append({
                 "id": ident, "name": person["name"], "active_orders": len(active), "active_weight": weight,
+                "actual_fte": actual.get(ident, {}).get("actual_fte"),
+                "worked_orders": actual.get(ident, {}).get("order_count"),
+                "incomplete_orders": actual.get(ident, {}).get("incomplete_orders"),
                 "load": load, "projected_weight": pending, "projected_status": projected["status"],
                 "experience": count, "experience_score": exp_score, "product_fit": fit, "competence": skill,
                 "score": score, "base_score": base, "priority": "Prioritas utama" if priority else "Alternatif",

@@ -174,6 +174,9 @@ def flush_revenue(conn, customers, ambiguous, pending, use_copy):
 
 def ingest_revenue(conn, book, import_id, *, use_copy=False):
     customers, ambiguous = customer_index(conn)
+    units = {normalized(name): ident for name, ident in conn.execute(
+        select(s.unit.c.name, s.unit.c.id).where(s.unit.c.archived.is_(False))
+    )}
     source_customers = set()
     occurrences = Counter()
     raw_sums = defaultdict(Decimal)
@@ -199,7 +202,7 @@ def ingest_revenue(conn, book, import_id, *, use_copy=False):
         fx[curr] += 1
         pending.append(dict(
             row, source_key=f"{fingerprint}:{n}", source_row=index, customer_name=name,
-            import_id=import_id, duplicate_candidate=duplicate,
+            import_id=import_id, duplicate_candidate=duplicate, unit_id=units.get(normalized(row["unit"])),
         ))
         if len(pending) == batch_size:
             flush_revenue(conn, customers, ambiguous, pending, use_copy)

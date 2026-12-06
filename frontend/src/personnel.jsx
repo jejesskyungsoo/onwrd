@@ -12,6 +12,8 @@ export function teamPayload(team) {
 }
 
 export function catalogFilters(field, values) {
+  if (field === "service_id") return { portfolio_id: values.portfolio_id, subportfolio_id: values.subportfolio_id };
+  if (field === "subportfolio_id") return { portfolio_id: values.portfolio_id };
   if (field === "work_type_id" || field === "catalog_product_id") {
     return { catalog_kind: field === "work_type_id" ? "jenis pekerjaan" : "produk",
       catalog_service: values.service_id, catalog_order: values.order_id };
@@ -65,7 +67,9 @@ function CandidateTable({ candidates, role, onSelect }) {
                 <small className="subline">Skor dasar {number(person.base_score)} · Skor alternatif dibatasi.</small>}
             </details>
           </td>
-          <td>{number(person.active_orders)} order · {number(person.active_weight)} poin</td>
+          <td>{number(person.active_orders)} order · {number(person.active_weight)} poin
+            <small className="subline">FTE aktual bulan ini {number(person.actual_fte)} · {number(person.worked_orders)} pekerjaan</small>
+          </td>
           <td><LoadBadge status={person.load.status} /></td>
           <td>{number(person.experience)} order selesai</td><td>{person.product_fit}</td>
           <td>{person.competence.status}{person.competence.matched.length > 0 &&

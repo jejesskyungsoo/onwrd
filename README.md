@@ -75,3 +75,13 @@ Vercel Hobby dibatasi untuk penggunaan pribadi atau nonkomersial. Penggunaan ope
 - [FastAPI frontends and static files](https://vercel.com/changelog/fastapi-frontends-and-static-files-served-from-the-cdn)
 - [Neon connection strings](https://neon.com/docs/connect/connect-from-any-app)
 - [Neon plans](https://neon.com/docs/introduction/plans)
+
+## Demo evaluasi menu
+
+Demo evaluasi memakai salinan snapshot BIU di PostgreSQL lokal dan contoh berlabel **DEMO**. Nilai order contoh memakai median nilai bersih invoice IDR yang tersedia per layanan, dengan median portofolio sebagai cadangan. Data historis dan sumber FTE berasal dari snapshot BIU. Akun evaluasi dibuat khusus untuk mode demo.
+
+1. Dari CMD pertama di root ONWRD, jalankan PostgreSQL lokal dengan `node scripts\local-postgres.mjs`.
+2. Dari CMD kedua, siapkan salinan dan skenario dengan `.venv\Scripts\python.exe -m scripts.evaluation_demo seed`. Skrip memakai cadangan skema 0004 terbaru di `.local/biu` dan juga menerima `--snapshot <file.zip>`. Pengulangan perintah mempertahankan data evaluasi yang sudah ada.
+3. Pastikan `npm run build` sudah menghasilkan file React. Jalankan `start-evaluation.cmd` dan buka `http://127.0.0.1:8018/`. Kredensial admin ada di `.local/demo-evaluasi/login.txt`.
+
+Cari `DEMO-PIK-TKDN-02` untuk contoh order Invoicing dan `DEMO-PIK-TKDN-03` untuk tim multi-PIC dan multi-Assessor. Sampel tambahan mencakup PIK non-TKDN, KSP, BTBR, MIN, dan LSI. Ringkasan dan ID order tersedia di `.local/demo-evaluasi/ringkasan.json`.

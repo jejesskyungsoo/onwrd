@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import insert, select
 from sqlalchemy.sql.sqltypes import Numeric
 
+from .access import visible
 from .schema import RESOURCES, audit
 
 
@@ -19,7 +20,7 @@ def fail(message, status=422):
 
 
 def one(conn, table, record_id, *, include_archived=False, lock=False):
-    query = select(table).where(table.c.id == record_id)
+    query = select(table).where(table.c.id == record_id, visible(table))
     if "archived" in table.c and not include_archived:
         query = query.where(table.c.archived.is_(False))
     if lock:

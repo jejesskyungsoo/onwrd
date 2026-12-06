@@ -1,5 +1,7 @@
 # Audit dan perbaikan workload personel ONWRD
 
+Revisi skema 0006 dan aturan FTE aktual dijelaskan pada [Revisi operasional ONWRD](REVISI_OPERASIONAL.md). Catatan di bawah ini mendokumentasikan implementasi skema 0005.
+
 ## Temuan
 
 - Order hanya menyimpan satu `orders.pic_id`. PIC tahap berada pada `project_stages` dan berfungsi sebagai penanggung jawab tahap. Penugasan & ST sudah mendukung banyak orang beserta perannya, tetapi form order tidak mengisi daftar tim.

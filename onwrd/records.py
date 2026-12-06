@@ -5,16 +5,17 @@ from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy import String, cast, delete, exists, func, or_, select, update
 
 from . import schema as s
+from .access import restriction, visible
 from .auth import current_user, password_hash, username_value
-from .common import allowed, as_json, fail, log, new_id, one, parse_field, required_text, serialize
+from .common import allowed, as_json, fail, local_today, log, new_id, one, parse_field, required_text, serialize
 from .config import settings
 from .db import connection, transaction
 from .finance import validate_finance
-from .operations import generate_documents, generate_stages, order_setup, require_draft_workflow, validate_ops
+from .operations import generate_documents, generate_stages, order_setup, register_open_step, require_draft_workflow, validate_ops
 from .personnel import is_order_pic, order_team_change, order_team_rows, save_order_team, validate_policy
 
 router = APIRouter(prefix="/records", tags=["records"])
-from .biu import EVIDENCE_KINDS, biu_portfolio_ids, evidence_for_biu
+from .biu import EVIDENCE_KINDS, biu_portfolio_ids, evidence_for_biu, order_number, order_period, progress_state, result_order_id
 
 NON_NEGATIVE = {
     "daily_hours", "contract_value", "estimated_hours", "unavailable_hours", "hours",
@@ -36,7 +37,7 @@ def public_fields(r):
 @router.get("/meta")
 def meta(user=Depends(current_user)):
     return {
-        "demo": settings().demo,
+        "demo": settings().demo, "export_limit": s.RECORD_EXPORT_LIMIT,
         "resources": {
             k: {
                 "title": r.title, "label": r.label, "fields": public_fields(r), "period": r.period,
@@ -65,6 +66,8 @@ def prepare(r, data, old=None):
                 fail(f"{field.label} wajib diisi.")
             if field.default is not None:
                 changes[field.name] = field.default
+    if table is s.certificate and "expires_on" in changes and "validity" not in data:
+        changes["validity"] = "berlaku_sampai" if changes["expires_on"] else "belum_diketahui"
     if table is s.users:
         if "username" in changes:
             changes["username"] = username_value(changes["username"])
@@ -99,6 +102,13 @@ def validate(conn, r, data, changes, old):
         fail("Parameter FTE menggunakan tanggal awal bulan.")
     if table is s.prospect and old and old["converted_order_id"]:
         fail("Prospek yang telah dikonversi bersifat tetap.", 409)
+    if table is s.users and data.get("scope_personal") and not data.get("employee_id"):
+        fail("Hubungkan akun dengan personel untuk cakupan pribadi.")
+    if table is s.order and (scope := restriction()):
+        if scope.get("scope_unit_id") and data.get("unit_id") != scope["scope_unit_id"]:
+            fail("Pilih unit sesuai cakupan akun.", 403)
+        if scope.get("scope_portfolio_id") and data.get("portfolio_id") != scope["scope_portfolio_id"]:
+            fail("Pilih portofolio sesuai cakupan akun.", 403)
     validate_ops(conn, table, data, old)
     validate_finance(conn, table, data, old)
 
@@ -107,18 +117,27 @@ def create(conn, r, data, actor):
     table = r.table
     if table.name in {"project_stages", "workload_reference", "fte_observations", "workload_policy"}:
         fail("Record ini tersedia melalui workflow, sumber data, atau konfigurasi bawaan.", 409)
-    team = None
+    team, products = None, []
     if table is s.order:
         data, team = order_team_change(conn, data)
+        products = data.pop("products", [])
+        if not isinstance(products, list) or len(products) > 200 or any(not isinstance(item, dict) for item in products):
+            fail("Gunakan daftar maksimal 200 produk per order.")
     draft, changes = prepare(r, data)
     validate(conn, r, draft, changes, None)
+    if table is s.certificate and not draft.get("order_id") and draft.get("product_id"):
+        changes["order_id"] = one(conn, s.product, draft["product_id"])["order_id"]
     if table is s.order:
         changes = order_setup(conn, changes)
     row_id = new_id(conn, table, changes)
     if table is s.order:
+        if not changes.get("erp_no"):
+            conn.execute(table.update().where(table.c.id == row_id).values(draft_no=f"DRAFT-{row_id:06d}"))
         if team:
             save_order_team(conn, row_id, team, actor)
         generate_stages(conn, row_id, changes)
+        for item in products:
+            create(conn, s.RESOURCES["products"], dict(item, order_id=row_id), actor)
     elif table is s.product:
         parent = one(conn, s.order, changes["order_id"])
         generate_documents(conn, parent["id"], parent["workflow_id"], "produk", row_id)
@@ -154,11 +173,11 @@ def pad_history(conn, row, actor, reason=None):
 
 def criteria(r, query):
     table = r.table
-    terms = []
+    terms = [visible(table)]
     if r.archive and query.get("archived") != "semua":
         terms.append(table.c.archived.is_(query.get("archived") == "arsip"))
     if r.period:
-        period = func.coalesce(table.c.received_on, table.c.source_seen_on) if table is s.order else table.c[r.period]
+        period = order_period() if table is s.order else table.c[r.period]
         for key, compare in (("from", period.__ge__), ("to", period.__le__)):
             if raw := query.get(key):
                 try:
@@ -173,7 +192,8 @@ def criteria(r, query):
             if not field:
                 fail("Filter tidak dikenal.")
             parsed = value == "true" if field.kind == "boolean" and value in {"true", "false"} else value
-            terms.append(table.c[field.name] == parse_field(field, parsed))
+            column = result_order_id() if table is s.certificate and field.name == "order_id" else table.c[field.name]
+            terms.append(column == parse_field(field, parsed))
     evidence = query.get("biu_evidence")
     if table is s.ledger and evidence:
         if evidence not in EVIDENCE_KINDS:
@@ -186,6 +206,12 @@ def criteria(r, query):
         terms.append(exists(select(link.order_id).where(
             link.observation_id == table.c.id, link.order_id == int(order_id),
         )))
+    if table is s.order and (registration := query.get("registration")):
+        if registration not in {"draf", "belum_mulai", "aktif", "historis", "selesai", "batal"}:
+            fail("Kategori pencatatan order tidak tersedia.")
+        terms.append(progress_state() == registration)
+    if query.get("unit_id") and "unit_id" in table.c:
+        terms.append(table.c.unit_id == parse_field(s.ref("unit_id", "Unit", "org_units"), query["unit_id"]))
     portfolio = query.get("portfolio")
     if table is s.ledger and (portfolio or query.get("biu_only") == "true"):
         mapping = s.account.c
@@ -226,9 +252,10 @@ def get_records(conn, r, query, limit, offset=0, with_count=True):
     sort = query.get("sort") or (r.period if r.period else "id")
     if sort not in fields:
         fail("Pengurutan tidak tersedia.")
-    column = func.coalesce(table.c.received_on, table.c.source_seen_on) if table is s.order and not query.get("sort") else table.c[sort]
+    column = order_period() if table is s.order and not query.get("sort") else table.c[sort]
     ordering = column.asc() if query.get("direction") == "asc" else column.desc()
-    projection = [c for c in table.c if c.name not in {"content", "password_hash"}]
+    projection = [result_order_id().label(c.name) if table is s.certificate and c.name == "order_id" else c
+                  for c in table.c if c.name not in {"content", "password_hash"}]
     rows = conn.execute(
         select(*projection).where(*terms).order_by(ordering.nulls_last(), table.c.id.desc()).limit(limit).offset(offset)
     ).mappings().all()
@@ -245,8 +272,9 @@ def find_labels(conn, r, rows):
         if not ids:
             continue
         linked = s.RESOURCES[field.ref]
+        label = order_number() if linked.table is s.order else linked.table.c[linked.label]
         result[field.name] = dict(conn.execute(
-            select(linked.table.c.id, linked.table.c[linked.label]).where(linked.table.c.id.in_(ids)),
+            select(linked.table.c.id, label).where(linked.table.c.id.in_(ids), visible(linked.table)),
         ).all())
     return as_json(result)
 
@@ -255,6 +283,7 @@ def find_labels(conn, r, rows):
 def lookup(name: str, field: str, q: str = "", id: int | None = None,
            catalog_service: int | None = Query(None, ge=1), catalog_kind: str | None = None,
            catalog_order: int | None = Query(None, ge=1),
+           portfolio_id: int | None = Query(None, ge=1), subportfolio_id: int | None = Query(None, ge=1),
            conn=Depends(connection), user=Depends(current_user)):
     resource = resource_for(name, user)
     fk = next((f for f in resource.fields if f.name == field and f.ref and f.visible), None)
@@ -262,8 +291,12 @@ def lookup(name: str, field: str, q: str = "", id: int | None = None,
         fail("Pilihan tidak ditemukan.", 404)
     linked = s.RESOURCES[fk.ref]
     table = linked.table
-    label = table.c[linked.label]
-    query = select(table.c.id, label.label("label"))
+    label = order_number() if table is s.order else table.c[linked.label]
+    query = select(table.c.id, label.label("label")).where(visible(table))
+    if portfolio_id and table in (s.service, s.subportfolio):
+        query = query.where(table.c.portfolio_id == portfolio_id)
+    if subportfolio_id and table is s.service:
+        query = query.where(table.c.subportfolio_id == subportfolio_id)
     if id is not None:
         query = query.where(table.c.id == id)
     else:
@@ -294,6 +327,8 @@ def list_records(name: str, request: Request, limit: int = Query(25, ge=1, le=10
 def detail(name: str, record_id: int, user=Depends(current_user), conn=Depends(connection)):
     r = resource_for(name, user)
     row = one(conn, r.table, record_id, include_archived=True)
+    if r.table is s.certificate and row["order_id"] is None and row["product_id"]:
+        row = dict(row, order_id=conn.scalar(select(result_order_id()).where(s.certificate.c.id == record_id)))
     result = {"item": serialize(r, row), "labels": find_labels(conn, r, [row])}
     if r.table is s.order and user["role"] in r.writers:
         result["team"] = as_json(order_team_rows(conn, row))
@@ -320,6 +355,8 @@ def change(name: str, record_id: int, body: dict = Body(), user=Depends(current_
         if table is s.order:
             data, team = order_team_change(conn, data, row)
         draft, changes = prepare(r, data, row)
+        if table is s.order and not row["erp_no"] and draft.get("erp_no"):
+            changes["erp_registered_on"] = local_today()
         validate(conn, r, draft, changes, row)
         if not changes and team is None:
             return serialize(r, row)
@@ -330,6 +367,10 @@ def change(name: str, record_id: int, body: dict = Body(), user=Depends(current_
             if {"password_hash", "active", "role"} & changes.keys():
                 conn.execute(delete(s.sessions).where(s.sessions.c.user_id == record_id))
         result = update_row(conn, table, row, changes)
+        if "erp_registered_on" in changes:
+            register_open_step(conn, result, changes["erp_registered_on"])
+            log(conn, user["username"], "register-erp", "orders", record_id,
+                detail={"draft_no": row["draft_no"], "erp_no": result["erp_no"]})
         if team is not None:
             save_order_team(conn, record_id, team, user["username"])
         if table is s.pad:

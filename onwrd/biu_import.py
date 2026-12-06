@@ -165,7 +165,8 @@ def seed_open_stages(conn, order_ids):
 def order_and_prospect_data(conn, book, service_ids, port_ids, labels, stats):
     profile = ledger_profile(conn, labels)
     customer_names = dict(conn.execute(select(s.customer.c.id, s.customer.c.name)).all())
-    existing = {r["erp_no"]: r for r in conn.execute(select(s.order)).mappings()}
+    semarang_id = conn.scalar(select(s.unit.c.id).where(s.unit.c.code == "SEMARANG"))
+    existing = {r["erp_no"]: r for r in conn.execute(select(s.order).where(s.order.c.erp_no.is_not(None))).mappings()}
     known_tkdn = {order: r for order, r in existing.items()
                   if r["portfolio_id"] == port_ids["PIK"] and r["service_id"] == service_ids[TKDN_PAIR]
                   and not r["archived"]}
@@ -219,7 +220,7 @@ def order_and_prospect_data(conn, book, service_ids, port_ids, labels, stats):
             "portfolio_id": port_ids[PORTFOLIO_SEGMENTS[pair[0]]], "title": (title or labels[pair])[:255],
             "received_on": day(r[18]), "source_seen_on": observed["first_day"],
             "quotation_no": quote, "contract_value": number(r[7]) if number(r[7]) is not None and number(r[7]) >= 0 else None,
-            "source_origin": "Konsolidasi BIU · Sheet2",
+            "source_origin": "Konsolidasi BIU · Sheet2", "unit_id": semarang_id,
             "notes": f"Sheet2 baris {index}. Kode COA {pair[0]}/{pair[1]}.",
         }
     stats["order_rows_duplicate_erp"] = len(duplicate_orders)
@@ -235,10 +236,11 @@ def order_and_prospect_data(conn, book, service_ids, port_ids, labels, stats):
             to_insert.append(row)
             continue
         prior = existing[oid]
-        if prior["archived"] or any(prior[k] != row[k] for k in ("portfolio_id", "service_id", "customer_id")):
+        if (prior["archived"] or prior["unit_id"] not in (None, semarang_id)
+                or any(prior[k] != row[k] for k in ("portfolio_id", "service_id", "customer_id"))):
             stats["existing_order_conflict"] += 1
             continue
-        fields = ("source_seen_on", "quotation_no", "contract_value", "received_on", "workflow_id")
+        fields = ("source_seen_on", "quotation_no", "contract_value", "received_on", "workflow_id", "unit_id")
         fill = {name: row[name] for name in fields if prior[name] is None and row[name] is not None}
         if fill:
             conn.execute(update(s.order).where(s.order.c.id == prior["id"]).values(

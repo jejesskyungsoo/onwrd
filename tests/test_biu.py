@@ -20,15 +20,21 @@ def test_biu_workflow_and_invoicing_use_same_order(client):
         "f_order_id": tracked["id"], "sort": "sequence", "direction": "asc",
     }))["items"]
     assert [stage["name"] for stage in stages] == [item[0] for item in BIU_STEPS]
-    assert stages[0]["status"] == "selesai" and stages[5]["optional"]
+    assert stages[0]["status"] == "selesai"
+    assert [stage["name"] for stage in stages if stage["optional"]] == ["Proforma PAD/Invoice"]
     create(client, "invoices", order_id=tracked["id"], number="QA-BIU-INV", kind="termin",
            amount=1500, issued_on="2026-07-09")
     found = ok(client.get("/api/project-progress", params={"invoiced": "true"}))
     assert [(item["id"], item["position"]) for item in found["items"]] == [(tracked["id"], "Invoicing")]
     assert ok(client.get(f"/api/orders/{tracked['id']}/context"))["position"] == "Invoicing"
-    for stage in (*stages[1:5], *stages[6:]):
-        current = action(client, "project_stages", stage, "start")
-        action(client, "project_stages", current, "complete")
+    create(client, "certificates", order_id=tracked["id"], number="QA-BIU-REPORT", result_type="laporan",
+           issued_on="2026-07-09", validity="tanpa_masa_berlaku")
+    for stage in stages[1:]:
+        if stage["optional"]:
+            action(client, "project_stages", stage, "skip", reason="Proforma opsional")
+        else:
+            current = action(client, "project_stages", stage, "start")
+            action(client, "project_stages", current, "complete")
     assert ok(client.get(f"{R}orders/{tracked['id']}"))["item"]["status"] == "selesai"
     assert ok(client.get(f"/api/orders/{tracked['id']}/context"))["position"] == "Selesai"
 

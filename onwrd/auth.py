@@ -62,10 +62,11 @@ def username_value(value):
 
 
 def user_info(row):
-    return {key: row[key] for key in ("id", "username", "name", "role", "employee_id")}
+    fields = ("id", "username", "name", "role", "employee_id", "scope_unit_id", "scope_portfolio_id", "scope_personal")
+    return {key: row[key] for key in fields}
 
 
-def current_user(request: Request, conn=Depends(connection)):
+def authenticated_user(request: Request, conn=Depends(connection)):
     token = request.cookies.get(COOKIE, "")
     if not (32 <= len(token) <= 100):
         fail("Sesi berakhir. Masuk kembali.", 401)
@@ -79,6 +80,16 @@ def current_user(request: Request, conn=Depends(connection)):
     if not row:
         fail("Sesi berakhir. Masuk kembali.", 401)
     return user_info(row)
+
+
+async def current_user(user=Depends(authenticated_user)):
+    from .access import actor
+
+    token = actor.set(user)
+    try:
+        yield user
+    finally:
+        actor.reset(token)
 
 
 def check_limit(conn, key, now):

@@ -1,4 +1,4 @@
-from sqlalchemy import and_, case, exists, func, or_, select
+from sqlalchemy import String, and_, case, cast, exists, func, or_, select
 
 from . import schema as s
 from .common import new_id
@@ -8,14 +8,36 @@ PORTFOLIO_SEGMENTS = {"11": "PIK", "12": "LSI", "16": "MIN", "17": "BTBR", "19":
 TKDN_PAIR = ("11", "014")
 TKDN_SERVICE = "PIK-TKDN"
 BIU_WORKFLOW = "BIU – alur non-TKDN"
+TKDN_WORKFLOW = "TKDN – alur operasional"
 BIU_STEPS = (
-    ("Open order", "open_order", False),
-    ("Penerbitan SPH", "umum", False),
-    ("Pelaksanaan pekerjaan", "umum", False),
-    ("Penyusunan report/sertifikat", "umum", False),
-    ("Report/sertifikat terbit", "umum", False),
-    ("Proforma PAD/Invoicing", "umum", True),
-    ("PAD/Invoicing", "invoicing", False),
+    ("Open ERP", "open_order", False),
+    ("Penerbitan SPH", "persiapan", False),
+    ("Penentuan personel", "persiapan", False),
+    ("Pelaksanaan pekerjaan", "pelaksanaan", False),
+    ("Draf report/sertifikat", "draft_report", False),
+    ("Report/sertifikat terbit", "final_result", False),
+    ("Proforma PAD/Invoice", "umum", True),
+    ("PAD/Invoice terbit", "invoicing", False),
+    ("Selesai (close order)", "close_order", False),
+)
+TKDN_STEPS = (
+    ("Open ERP dan pencatatan SIINas", "open_order", False),
+    ("Penerbitan SPH", "persiapan", False),
+    ("Pemeriksaan DP atau pelunasan awal", "persiapan", True),
+    ("Verifikasi lingkup dan produk", "persiapan", False),
+    ("Penentuan personel dan surat tugas", "persiapan", False),
+    ("Opening meeting", "pelaksanaan", False),
+    ("QC kelengkapan cabang", "pelaksanaan", False),
+    ("Pemeriksaan identitas perusahaan", "pelaksanaan", False),
+    ("Survei lapangan", "pelaksanaan", False),
+    ("Assessment dan draf laporan", "draft_report", False),
+    ("QC pusat", "umum", False),
+    ("Persetujuan pusat dan kelengkapan dokumen", "umum", False),
+    ("Dokumen siap unggah SIINas", "siap_unggah", False),
+    ("Unggah SIINas", "unggah_siinas", False),
+    ("Pemeriksaan Kemenperin", "umum", False),
+    ("Sertifikat terbit", "final_result", False),
+    ("PAD/Invoice terbit", "invoicing", False),
     ("Selesai (close order)", "close_order", False),
 )
 EVIDENCE_KINDS = {"invoice": ("INVOICE", "CM-INVOICE"), "pad": ("PAD", "CM-PAD")}
@@ -31,8 +53,13 @@ def ledger_included(ledger, review):
 
 
 def ledger_order_match(ledger, order):
-    return and_(ledger.order_no == order.erp_no, ledger.unit == SEMARANG,
-                ledger.customer_id == order.customer_id)
+    unit_name = select(s.unit.c.name).where(s.unit.c.id == order.unit_id).correlate_except(s.unit).scalar_subquery()
+    same_unit = or_(
+        ledger.unit_id == order.unit_id,
+        and_(ledger.unit_id.is_(None), func.lower(ledger.unit) == func.lower(func.coalesce(unit_name, SEMARANG))),
+        and_(order.unit_id.is_(None), func.lower(ledger.unit) == SEMARANG.lower()),
+    )
+    return and_(ledger.order_no == order.erp_no, same_unit, ledger.customer_id == order.customer_id)
 
 
 def evidence_for_biu(kind):
@@ -52,47 +79,128 @@ def invoice_issued(order=s.order.c):
         ledger_order_match(ledger, order), ledger.kind == "INVOICE", ledger.amount > 0,
         ledger_included(ledger, reviewed),
     ))
-    formal_invoice = exists(select(invoice.id).where(invoice.order_id == order.id, invoice.status == "terbit"))
+    formal_invoice = exists(select(invoice.id).where(
+        invoice.order_id == order.id, invoice.status == "terbit", invoice.kind != "dp",
+    ))
     return or_(formal_invoice, positive_ledger)
 
 
-def position(order=s.order.c):
-    active = s.stage.c
-    next_pending = select(active.name).where(
-        active.order_id == order.id, active.status == "berjalan",
-    ).order_by(active.sequence.desc()).limit(1).scalar_subquery()
-    prior = select(active.name).where(
-        active.order_id == order.id, active.status == "selesai",
-    ).order_by(active.sequence.desc()).limit(1).scalar_subquery()
-    ref = s.source_reference.c
+def order_period(order=s.order.c):
+    return func.coalesce(order.received_on, order.source_seen_on, order.erp_registered_on,
+                         case((order.draft_no.is_not(None), func.date(order.created_at))))
+
+
+def order_number(order=s.order.c):
+    return func.coalesce(order.erp_no, order.draft_no, cast(order.id, String))
+
+
+def result_order_id(result=s.certificate.c):
+    product = s.product.c
+    parent = select(product.order_id).where(product.id == result.product_id).correlate_except(s.product)
+    return func.coalesce(result.order_id, parent.scalar_subquery())
+
+
+def stage_phase(step=s.workflow_step.c):
+    # Existing published workflows retain their original names and IDs.
+    name = func.lower(step.name)
+    return case(
+        (step.milestone != "umum", step.milestone),
+        (or_(name.like("pelaksanaan%"), name.like("%survey%"), name.like("%survei%"), name.like("opening meeting%")), "pelaksanaan"),
+        (or_(name.like("%draft%"), name.like("%draf%"), name.like("penyusunan report%"), name.like("assessment%")), "draft_report"),
+        (or_(name.like("report/sertifikat terbit%"), name.like("terbit sertifikat%")), "final_result"),
+        else_="umum",
+    )
+
+
+def phase_reached(order=s.order.c, phases=("pelaksanaan", "draft_report", "final_result")):
+    st, step = s.stage.c, s.workflow_step.c
+    return exists(select(st.id).select_from(s.stage.join(s.workflow_step)).where(
+        st.order_id == order.id, st.status.in_(("berjalan", "selesai")),
+        stage_phase(step).in_(phases),
+        or_(st.started_on.is_not(None), st.completed_on.is_not(None)),
+    ))
+
+
+def progress_state(order=s.order.c):
+    return case(
+        (order.status == "batal", "batal"),
+        (order.status == "selesai", "selesai"),
+        (order.erp_no.is_(None), "draf"),
+        (phase_reached(order), "aktif"),
+        (and_(order.source_seen_on.is_not(None), order.erp_registered_on.is_(None)), "historis"),
+        else_="belum_mulai",
+    )
+
+
+def operational_position(order=s.order.c):
+    st, ref = s.stage.c, s.source_reference.c
+    current = select(st.name).where(
+        st.order_id == order.id, st.status == "berjalan",
+    ).order_by(st.sequence.desc()).limit(1).scalar_subquery()
+    last = select(st.name).where(
+        st.order_id == order.id, st.status == "selesai",
+    ).order_by(st.sequence.desc()).limit(1).scalar_subquery()
     reported = select(ref.source_data["phase"].as_string()).where(
         ref.dataset == "biu-tkdn-progress", ref.source_data["order_id"].as_integer() == order.id,
     ).limit(1).scalar_subquery()
     return case(
         (order.status == "selesai", "Selesai"),
         (order.status == "batal", "Batal"),
+        (current.is_not(None), current),
+        (order.erp_no.is_(None), func.coalesce(last, "Draf ERP")),
+        (progress_state(order) == "historis", func.coalesce(reported, "Progres belum tercatat")),
+        else_=func.coalesce(last, "Open ERP, belum mulai"),
+    )
+
+
+def position(order=s.order.c):
+    """Keep the legacy combined badge on existing API consumers."""
+    return case(
+        (order.status == "selesai", "Selesai"),
+        (order.status == "batal", "Batal"),
         (invoice_issued(order), "Invoicing"),
-        else_=func.coalesce(next_pending, prior, reported, "Open order"),
+        else_=operational_position(order),
     )
 
 
 def standard_workflow(conn, service_id):
     service = conn.execute(select(s.service).where(s.service.c.id == service_id).with_for_update()).mappings().one()
-    workflow = s.workflow.c
-    current = conn.scalar(select(workflow.id).where(
-        workflow.service_id == service_id, workflow.status == "aktif", workflow.archived.is_(False),
-    ))
-    if current or service["requires_application"] or service["code"] == TKDN_SERVICE:
-        return current
-    last = conn.scalar(select(func.max(workflow.revision)).where(workflow.service_id == service_id))
+    w = s.workflow.c
+    current = conn.execute(select(s.workflow).where(
+        w.service_id == service_id, w.status == "aktif", w.archived.is_(False),
+    ).order_by(w.revision.desc())).mappings().first()
+    tkdn = service["code"] == TKDN_SERVICE
+    if current:
+        built_in = current["name"] == BIU_WORKFLOW and not tkdn
+        revised = conn.scalar(select(s.workflow_step.c.id).where(
+            s.workflow_step.c.workflow_id == current["id"], s.workflow_step.c.milestone == "draft_report",
+        ).limit(1))
+        if not built_in or revised is not None:
+            return current["id"]
+    if service["requires_application"] and not tkdn:
+        return None
+    last = conn.scalar(select(func.max(w.revision)).where(w.service_id == service_id))
     workflow_id = new_id(conn, s.workflow, {
-        "service_id": service_id, "name": BIU_WORKFLOW, "revision": (last or 0) + 1, "status": "aktif",
-        "source_notes": "Alur operasional BIU berdasarkan ketentuan pengguna. SLA diisi setelah kalender dan target tersedia.",
+        "service_id": service_id, "name": TKDN_WORKFLOW if tkdn else BIU_WORKFLOW,
+        "revision": (last or 0) + 1, "status": "aktif",
+        "source_notes": "Alur BIU operasional. Target internal draf dan target unggah SIINas memakai kalender kerja.",
     })
     predecessor = None
-    for sequence, (name, milestone, optional) in enumerate(BIU_STEPS, 1):
+    for sequence, (name, milestone, optional) in enumerate(TKDN_STEPS if tkdn else BIU_STEPS, 1):
         predecessor = new_id(conn, s.workflow_step, {
             "workflow_id": workflow_id, "name": name, "sequence": sequence, "predecessor_id": predecessor,
             "optional": optional, "milestone": milestone,
         })
+    if current:
+        templates = conn.execute(select(s.document_master).where(
+            s.document_master.c.workflow_id == current["id"], s.document_master.c.archived.is_(False),
+        )).mappings()
+        for template in templates:
+            new_id(conn, s.document_master, {
+                "workflow_id": workflow_id, "name": template["name"], "scope": template["scope"],
+                "required": template["required"],
+            })
+        conn.execute(s.workflow.update().where(w.id == current["id"]).values(
+            status="digantikan", version=w.version + 1,
+        ))
     return workflow_id
