@@ -13,9 +13,10 @@ function FteMetric({ icon: Icon, title, value, detail, tone }) {
   </div>;
 }
 
-function FteLegend() {
+function FteLegend({ staff }) {
   return <div className="fte-legend" aria-label="Legenda FTE">
-    <span><i className="fte-actual" />Aktual</span><span><i className="fte-estimated" />Estimasi</span>
+    {staff ? <span><i className="fte-estimated" />FTE workbook</span> :
+      <><span><i className="fte-actual" />Aktual</span><span><i className="fte-estimated" />Estimasi</span></>}
   </div>;
 }
 
@@ -26,11 +27,11 @@ function FteSegments({ actual, estimated, maximum }) {
   </>;
 }
 
-function FteTrend({ periods, selected, onSelect }) {
+function FteTrend({ periods, selected, onSelect, staff }) {
   const visible = periods.slice(-12);
   const maximum = Math.max(1, ...visible.map(row => Number(row.fte)));
   return <section className="card fte-chart-card fte-trend-card">
-    <div className="card-head"><div><h3>Tren FTE bulanan</h3><p>Pilih bulan pada grafik untuk melihat rinciannya.</p></div><FteLegend /></div>
+    <div className="card-head"><div><h3>Tren FTE bulanan</h3><p>Pilih bulan pada grafik untuk melihat rinciannya.</p></div><FteLegend staff={staff} /></div>
     {visible.length ? <div className="fte-trend-scroll">
       <div className="fte-trend" style={{ "--periods": visible.length }}>
         {visible.map(row => {
@@ -39,7 +40,7 @@ function FteTrend({ periods, selected, onSelect }) {
             aria-label={periodName(row.month) + ", " + (row.fte === null ? "tanpa nilai FTE" : number(row.fte) + " FTE")}
             className="fte-trend-column" onClick={() => onSelect(row.month.slice(0, 7))}>
             <span className="fte-trend-plot" aria-hidden="true">
-              <FteSegments actual={row.actual_fte} estimated={row.estimated_fte} maximum={maximum} />
+              <FteSegments actual={row.actual_fte} estimated={row.workbook_fte ?? row.estimated_fte} maximum={maximum} />
               <span className="fte-column-value" style={{ "--amount": Number(row.fte) / maximum * 100 + "%" }}>{number(row.fte)}</span>
             </span>
             <span className="fte-trend-label" aria-hidden="true">{short}</span>
@@ -59,7 +60,7 @@ function FteDistribution({ people }) {
       {visible.map(row => <li key={row.employee_id ?? "source-" + row.source_name}>
         <div><strong title={row.name}>{row.name}</strong><span>{number(row.fte)} FTE</span></div>
         <span className="fte-ranking-track" aria-hidden="true">
-          <FteSegments actual={row.actual_fte} estimated={row.estimated_fte} maximum={maximum} />
+          <FteSegments actual={row.actual_fte} estimated={row.workbook_fte ?? row.estimated_fte} maximum={maximum} />
           <i className="fte-capacity-guide" style={{ left: 100 / maximum + "%" }} />
         </span>
         {row.employee_id === null && <small>Nama workbook · perlu verifikasi</small>}
@@ -77,18 +78,26 @@ function sourceLink(row, period) {
   });
 }
 
-function FteTable({ people, selected }) {
+function FteTable({ people, selected, staff }) {
+  const columns = staff ? ["Personel", "Jabatan", "Portofolio", "Jenis jasa", "Order bulan ini", "Total order sumber",
+    "Jam workbook", "FTE workbook", "Baris sumber"] :
+    ["Personel", "Identitas", "Hari-orang", "FTE aktual", "FTE estimasi", "Total FTE", "Baris sumber"];
   return <section className="card table-card">
     <div className="table-title"><div><h3>FTE per personel</h3><span>{number(people.length)} nama pada {periodName(selected)}</span></div></div>
     {!people.length ? <Empty title="Tidak ada catatan pada periode ini">Coba bulan atau nama lain.</Empty> :
       <div className="table-scroll"><table className="data-table fte-people">
-        <thead><tr>{["Personel", "Identitas", "Hari-orang", "FTE aktual", "FTE estimasi", "Total FTE", "Baris sumber"].map(label =>
+        <thead><tr>{columns.map(label =>
           <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{people.map(row => <tr key={row.employee_id ?? "source-" + row.source_name}>
           <td className="table-lead">{row.name}</td>
-          <td><span className={"tag " + (row.employee_id === null ? "fte-tag-pending" : "tag-green")}>
-            {row.employee_id === null ? "Perlu verifikasi" : "Master tertaut"}</span></td>
-          <td>{number(row.person_days)}</td><td>{number(row.actual_fte)}</td><td>{number(row.estimated_fte)}</td>
+          {staff ? <>
+            <td>{row.position || "—"}</td><td>{row.staff_portfolio || "—"}</td><td>{row.service_area || "—"}</td>
+            <td>{number(row.order_count)}</td><td>{number(row.total_orders)}</td><td>{number(row.workbook_hours)}</td>
+          </> : <>
+            <td><span className={"tag " + (row.employee_id === null ? "fte-tag-pending" : "tag-green")}>
+              {row.employee_id === null ? "Perlu verifikasi" : "Master tertaut"}</span></td>
+            <td>{number(row.person_days)}</td><td>{number(row.actual_fte)}</td><td>{number(row.estimated_fte)}</td>
+          </>}
           <td><strong>{number(row.fte)}</strong>
             {Number(row.fte) > 1 && <small className="subline">Di atas 1 FTE</small>}</td>
           <td><a className="text-link" href={sourceLink(row, selected)}
@@ -99,14 +108,15 @@ function FteTable({ people, selected }) {
 }
 
 export function FteWorkload({ initialName = "", initialMonth = "", revision = 0 }) {
-  const [filters, setFilters] = useState({ q: initialName, month: initialMonth });
+  const [filters, setFilters] = useState({ q: initialName, month: initialMonth, position: "", portfolio: "", service_area: "" });
   const [draft, setDraft] = useState(filters);
   const [invalid, setInvalid] = useState("");
   const request = useRequest("/analytics/personnel-fte" + query(filters), revision);
   const data = request.data;
   const summary = data?.summary;
   const period = data?.month;
-  const fteBasis = [["estimated_fte", "estimasi"], ["actual_fte", "aktual"]]
+  const staff = data?.source.biu_staff;
+  const fteBasis = [["workbook_fte", "workbook"], ["estimated_fte", "estimasi"], ["actual_fte", "aktual"]]
     .filter(([key]) => summary?.[key] !== null && summary?.[key] !== undefined)
     .map(([key, label]) => number(summary[key]) + " " + label).join(" · ");
   const shownMonth = draft.monthTouched || draft.month ? draft.month : data?.latest_month?.slice(0, 7) || "";
@@ -119,7 +129,8 @@ export function FteWorkload({ initialName = "", initialMonth = "", revision = 0 
       return;
     }
     setInvalid("");
-    const next = { q: draft.q.trim(), month: value };
+    const next = { q: draft.q.trim(), month: value, position: draft.position.trim(),
+      portfolio: draft.portfolio.trim(), service_area: draft.service_area.trim() };
     setFilters(next);
     setDraft(next);
   }
@@ -132,8 +143,9 @@ export function FteWorkload({ initialName = "", initialMonth = "", revision = 0 
 
   function reset() {
     setInvalid("");
-    setFilters({ q: "", month: "" });
-    setDraft({ q: "", month: "" });
+    const empty = { q: "", month: "", position: "", portfolio: "", service_area: "" };
+    setFilters(empty);
+    setDraft(empty);
   }
 
   return <div className="stack fte-board">
@@ -150,13 +162,16 @@ export function FteWorkload({ initialName = "", initialMonth = "", revision = 0 
       </div>
     </section>
     <section className="card fte-filter-card">
-      <form className="fte-filter" onSubmit={apply} aria-label="Filter workload FTE">
+      <form className={staff ? "fte-filter fte-filter-staff" : "fte-filter"} onSubmit={apply} aria-label="Filter workload FTE">
         <Field label="Nama personel"><div className="fte-text-input"><Search size={17} aria-hidden="true" />
           <input type="search" maxLength={120} placeholder="Ketik nama pegawai" value={draft.q}
             onChange={event => setDraft(previous => ({ ...previous, q: event.target.value }))} /></div></Field>
         <Field label="Bulan"><div className="fte-text-input"><CalendarDays size={17} aria-hidden="true" />
           <input name="fteMonth" type="text" inputMode="text" placeholder={data?.latest_month?.slice(0, 7) || "YYYY-MM"}
             maxLength={7} value={shownMonth || ""} onChange={event => setDraft(previous => ({ ...previous, month: event.target.value, monthTouched: true }))} /></div></Field>
+        {staff && [["position", "Jabatan"], ["portfolio", "Portofolio SDM"], ["service_area", "Jenis jasa"]].map(([field, name]) =>
+          <Field key={field} label={name}><input type="text" maxLength={120} value={draft[field]}
+            onChange={event => setDraft(previous => ({ ...previous, [field]: event.target.value }))} /></Field>)}
         <div className="fte-filter-actions">
           <button className="button primary" type="submit">Terapkan</button>
           <button className="button secondary" type="button" onClick={reset}><RotateCcw size={15} />Atur ulang</button>
@@ -168,21 +183,25 @@ export function FteWorkload({ initialName = "", initialMonth = "", revision = 0 
       <div className="fte-metrics">
         <FteMetric icon={UsersRound} title="Pegawai tertaut" value={number(summary.linked_people)}
           detail={number(summary.linked_fte) + " FTE dari master pegawai"} tone="teal" />
-        <FteMetric icon={Clock3} title="Hari-orang terhitung" value={number(summary.person_days)}
+        <FteMetric icon={Clock3} title={staff ? "Jam workbook" : "Hari-orang terhitung"}
+          value={number(staff ? summary.workbook_hours : summary.person_days)}
           detail={number(summary.calculated_rows) + " baris dengan nilai FTE"} />
         <FteMetric icon={CalendarDays} title="Kapasitas 1 FTE" value={number(summary.effective_days)}
-          detail="Hari efektif bulan terpilih" tone="purple" />
-        <FteMetric icon={Link2} title="Baris perlu verifikasi" value={number(summary.unlinked_rows)}
-          detail={number(summary.unlinked_fte) + " FTE pada nama sumber"} tone="orange" />
+          detail={staff ? "Hari standar pada workbook" : "Hari efektif bulan terpilih"} tone="purple" />
+        <FteMetric icon={Link2} title={staff ? "Order unik per pegawai" : "Baris perlu verifikasi"}
+          value={number(staff ? summary.order_count : summary.unlinked_rows)}
+          detail={staff ? number(data.source.order_count) + " order per pegawai pada seluruh bulan" :
+            number(summary.unlinked_fte) + " FTE pada nama sumber"} tone="orange" />
       </div>
       <div className="fte-charts">
-        <FteTrend periods={data.months} selected={period} onSelect={selectMonth} />
+        <FteTrend periods={data.months} selected={period} onSelect={selectMonth} staff={staff} />
         <FteDistribution people={data.people} />
       </div>
-      <FteTable people={data.people} selected={period} />
+      <FteTable people={data.people} selected={period} staff={staff} />
       {data.source.filename && <p className="fte-source"><FileSpreadsheet size={16} aria-hidden="true" />
         <span><strong>{data.source.filename}</strong> · {number(data.source.rows)} baris · {number(data.source.without_month)} baris tanpa bulan.
-          FTE = hari-orang ÷ hari efektif bulan. Cakupan pekerjaan berasal dari workbook TKDN.</span></p>}
+          {staff ? " FTE workbook mengikuti kapasitas pada sumber. Jam aktual yang disetujui tersedia di tab FTE Aktual." :
+            " FTE = hari-orang ÷ hari efektif bulan. Cakupan pekerjaan berasal dari workbook TKDN."}</span></p>}
     </>}
   </div>;
 }

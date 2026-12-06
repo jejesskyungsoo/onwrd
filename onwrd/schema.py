@@ -162,6 +162,9 @@ employee = resource("employees", "Personel", "name", [
     f("unit", "Bagian / unit kerja sumber"), f("position", "Jabatan"),
     ref("unit_id", "Unit organisasi", "org_units"),
     ref("portfolio_id", "Portofolio utama", "portfolios"),
+    f("biu_roster", "Roster BIU", "boolean", required=True, default=False, editable=False),
+    f("staff_portfolio", "Portofolio sumber SDM", editable=False),
+    f("service_area", "Jenis jasa / subportofolio SDM", editable=False),
     f("daily_hours", "Jam kerja per hari", "number"),
     f("workload_capacity", "Kapasitas workload (poin)", "number"),
     f("source_key", "Identitas sumber", unique=True, editable=False, visible=False),
@@ -183,7 +186,7 @@ training = resource("training_records", "Register pelatihan", "title", [
     f("title", "Nama pelatihan", required=True), f("provider", "Penyelenggara"),
     f("start_on", "Mulai", "date", required=True, index=True),
     f("end_on", "Selesai", "date"),
-    choice("status", "Status pelatihan", "direncanakan|berlangsung|selesai|batal", required=True, default="direncanakan"),
+    choice("status", "Status pelatihan", "direncanakan|berlangsung|selesai|batal|tercatat", required=True, default="direncanakan"),
     f("evidence", "Bukti pelatihan"), *provenance_fields(),
 ], read=OPS, write=COORD, period="start_on", unique=(("employee_id", "title", "start_on"),))
 
@@ -770,7 +773,7 @@ workload_reference = resource("workload_reference", "Baseline FTE sumber", "sour
 fte_observation = resource("fte_observations", "FTE TKDN sumber", "source_person", [
     f("source_key", "Identitas sumber", required=True, unique=True, editable=False, visible=False),
     ref("import_id", "Impor", "import_runs", required=True, editable=False, visible=False),
-    f("source_row", "Baris Input Hari", "integer", required=True, editable=False),
+    f("source_row", "Baris sumber FTE", "integer", required=True, editable=False),
     f("source_person", "Personel sumber", required=True, editable=False),
     ref("employee_id", "Personel terverifikasi", "employees"),
     f("month", "Bulan pelaksanaan", "date", editable=False, index=True),
@@ -779,7 +782,7 @@ fte_observation = resource("fte_observations", "FTE TKDN sumber", "source_person
     f("work", "Lingkup pekerjaan sumber", "memo", editable=False),
     f("work_type", "Jenis pekerjaan", editable=False),
     f("quantity", "Jumlah produk sumber", "number", editable=False),
-    choice("basis", "Dasar waktu", "aktual|estimasi|belum tersedia", required=True, editable=False),
+    choice("basis", "Dasar waktu", "aktual|estimasi|workbook|belum tersedia", required=True, editable=False),
     f("person_days", "Hari-orang", "number", editable=False),
     f("effective_days", "Hari efektif bulan", "number", editable=False),
     f("hours", "Jam sumber", "number", editable=False),

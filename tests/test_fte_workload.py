@@ -63,3 +63,48 @@ def test_workbook_fte_is_calculated_per_person_month_without_double_counting(cli
 
     access(client, "finance")
     assert client.get(API).status_code == 403
+
+
+def test_biu_staff_workbook_counts_shared_orders_and_preserves_actual_hours(client):
+    from onwrd.biu_staff import StaffBundle, apply_staff_bundle
+
+    last = date(2026, 10, 1)
+    first = date(2026, 9, 1)
+    codes = ("99999999900001", "99999999900002")
+    member = create(client, "employees", name="Pegawai sumber QA", npp="QA001")
+    unrelated = create(client, "employees", name="Pegawai luar BIU QA")
+    owner = master(client, "PIK-TKDN")
+    organization = ok(client.get("/api/records/org_units"))["items"]
+    semarang = next(item for item in organization if item["name"] == "Cabang Semarang")
+    for code in codes:
+        create(client, "orders", title="Order QA BIU", erp_no=code, portfolio_id=owner[0],
+               service_id=owner[1], customer_id=owner[2], unit_id=semarang["id"])
+    person = {"name": member["name"], "position": "Inspector 3",
+              "staff_portfolio": "Perdagangan, Industri & Kelautan",
+              "service_area": "Tingkat Kandungan Dalam Negeri"}
+    base = {"npp": "QA001", "source_person": member["name"], "basis": "workbook",
+            "quantity": Decimal(1), "hours": Decimal(8), "person_days": Decimal(1),
+            "effective_days": Decimal(16), "fte": Decimal("0.0625")}
+    notes = [
+        dict(base, source_row=3, month=last, source_orders="; ".join(codes)),
+        dict(base, source_row=4, month=first, source_orders=codes[0]),
+    ]
+    bundle = StaffBundle("uji.xlsx", "qa-staff", {"QA001": person}, notes, [], {})
+    with transaction() as conn:
+        one = apply_staff_bundle(conn, bundle)
+        again = apply_staff_bundle(conn, bundle)
+        assert one["fte_order_links"] == 3
+        assert one["employees_updated"] == 1 and not one["employees_inserted"]
+        assert again["already_imported"] and one["import_id"] == again["import_id"]
+
+    assert ok(client.get("/api/records/meta"))["biu_workbook"]
+    result = ok(client.get(API, params={"position": "Inspector", "service_area": "Kandungan"}))
+    assert result["source"]["biu_staff"] and result["source"]["order_count"] == 2
+    assert result["people"][0]["employee_id"] == member["id"]
+    assert result["people"][0]["total_orders"] == 2
+    assert Decimal(result["summary"]["workbook_hours"]) == 8
+    assert Decimal(result["summary"]["workbook_fte"]) == Decimal("0.0625")
+    assert result["summary"]["order_count"] == 2 and result["summary"]["actual_fte"] is None
+    directory = ok(client.get("/api/records/employees", params={"biu_staff": "true"}))
+    assert [item["id"] for item in directory["items"]] == [member["id"]]
+    assert ok(client.get(f"/api/records/employees/{unrelated['id']}"))["item"]["archived"] is False

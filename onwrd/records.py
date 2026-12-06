@@ -19,7 +19,10 @@ from .personnel import (
 )
 
 router = APIRouter(prefix="/records", tags=["records"])
-from .biu import EVIDENCE_KINDS, biu_portfolio_ids, evidence_for_biu, order_number, order_period, progress_state, result_order_id
+from .biu import (
+    EVIDENCE_KINDS, biu_portfolio_ids, biu_roster_scope, current_fte_scope, evidence_for_biu, latest_staff_fte,
+    order_number, order_period, progress_state, result_order_id,
+)
 
 NON_NEGATIVE = {
     "daily_hours", "contract_value", "estimated_hours", "unavailable_hours", "hours",
@@ -39,9 +42,10 @@ def public_fields(r):
 
 
 @router.get("/meta")
-def meta(user=Depends(current_user)):
+def meta(user=Depends(current_user), conn=Depends(connection)):
     return {
         "demo": settings().demo, "export_limit": s.RECORD_EXPORT_LIMIT,
+        "biu_workbook": can_access(s.RESOURCES["fte_observations"], user) and bool(conn.scalar(select(latest_staff_fte()))),
         "resources": {
             k: {
                 "title": r.title, "label": r.label, "fields": public_fields(r), "period": r.period,
@@ -191,6 +195,10 @@ def criteria(r, query):
     terms = [visible(table)]
     if r.archive and query.get("archived") != "semua":
         terms.append(table.c.archived.is_(query.get("archived") == "arsip"))
+    if table is s.employee and query.get("biu_staff") == "true":
+        terms.append(biu_roster_scope())
+    if table is s.fte_observation and query.get("staff_fte") == "true":
+        terms.append(current_fte_scope())
     if r.period:
         period = order_period() if table is s.order else table.c[r.period]
         for key, compare in (("from", period.__ge__), ("to", period.__le__)):

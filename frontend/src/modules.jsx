@@ -24,7 +24,7 @@ const columns = {
   assignments: ["letter_no", "employee_id", "order_id", "assignment_role", "start_on", "end_on", "status"],
   pad: ["reference", "order_id", "forecast_amount", "forecast_on", "actual_amount", "issued_on", "status"],
   certificates: ["number", "order_id", "result_type", "issued_on", "expires_on", "expiry_status"],
-  employees: ["npp", "name", "unit_id", "position", "employee_state", "actual_load"],
+  employees: ["npp", "name", "position", "staff_portfolio", "service_area", "unit_id", "employee_state", "actual_load"],
   competencies: ["employee_id", "name", "category", "issued_on", "expires_on", "source_status"],
   workload_reference: ["source_person", "order_id", "employee_id", "month", "reported_hours", "reported_fte"],
   fte_observations: ["source_person", "employee_id", "source_orders", "month", "basis", "person_days", "hours", "fte"],
@@ -718,10 +718,12 @@ export function ResourcePanel({ name, route, meta, user, onChange, readOnly = fa
   const common = { ...filter, q: search, sort: timeline ? "sequence" : sort.field, direction: timeline ? "asc" : sort.direction,
     biu_evidence: evidence || "", biu_only: name === "revenue_ledger" && route.page === "revenue" ? "true" : "",
     ...(recap ? { f_dataset: "biu-tkdn-" + recap } : {}), fte_order_id: name === "fte_observations" ? route.filters.fte_order_id : "",
+    biu_staff: name === "employees" && route.page === "personnel" ? "true" : "",
+    staff_fte: name === "fte_observations" && route.page === "workload" ? "true" : "",
   };
   const { data, error, loading } = useRequest(board ? null : "/records/" + name + query({ ...common, limit, offset }), revision);
   const rows = data?.items || [];
-  const directory = useRequest(name === "employees" && meta.resources.activities ? "/personnel/actual-workload" : null, revision);
+  const directory = useRequest(name === "employees" && meta.resources.activities ? "/personnel/actual-workload?biu_staff=true" : null, revision);
   const loadByPerson = new Map((directory.data?.people || []).map(row => [row.id, row.actual_fte]));
   const canAdd = spec.creatable && !(name === "pad" && ["order-finance", "pad"].includes(route.page));
   const exportBlocked = data?.total > (meta.export_limit ?? 20000);
@@ -731,7 +733,8 @@ export function ResourcePanel({ name, route, meta, user, onChange, readOnly = fa
     onChange?.();
   };
   const changeFilter = (key, value) => { setFilter((old) => ({ ...old, [key]: value })); setOffset(0); };
-  const keyFields = spec.fields.filter((f) => f.kind === "select" || f.ref || f.kind === "boolean" || ["account_code", "currency", "unit", "kind", "year", "order_no"].includes(f.name));
+  const keyFields = spec.fields.filter((f) => f.kind === "select" || f.ref || f.kind === "boolean" ||
+    ["account_code", "currency", "unit", "kind", "year", "order_no", "position", "staff_portfolio", "service_area"].includes(f.name));
   const extra = keyFields.find((f) => f.name === filterField);
   const used = Object.entries(filter).filter(([, v]) => v);
   return <section className="card table-card">

@@ -84,7 +84,7 @@ export const tabsFor = {
   audit: [["audit_events", "Log audit"], ["import_runs", "Riwayat impor"], ["import_rows", "Jejak baris"], ["data_quality", "Kualitas data"]],
   imports: [["source_references", "Referensi workbook"]],
   workload: [["actual_workload", "FTE aktual"], ["personnel_schedule", "Kalender jadwal"], ["activities", "Log jam aktual"],
-    ["staff_assignments", "Beban penugasan"], ["source_workload", "Referensi FTE TKDN"], ["fte_observations", "Rekap sumber TKDN"]],
+    ["staff_assignments", "Beban penugasan"], ["source_workload", "FTE & Workload Workbook"], ["fte_observations", "Rekap sumber TKDN"]],
   revenue: [
     ["revenue_ledger", "Transaksi sumber"], ["revenue_actuals", "Aktual resmi"], ["revenue_targets", "RKAP bulanan"], ["annual_revenue_targets", "RKAP tahunan"],
     ["project_costs", "Biaya proyek"], ["project_finance", "Backlog & kontribusi"], ["project_cost_reviews", "Kelengkapan biaya"],

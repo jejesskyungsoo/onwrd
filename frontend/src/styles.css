@@ -451,6 +451,7 @@ button.text-link { border: 0; background: none; padding: 0; text-align: left; cu
 .fte-hero-number > strong small { font-size: 15px; color: var(--teal); letter-spacing: 0; }
 .fte-filter-card { padding: 15px 18px; }
 .fte-filter { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(128px, .7fr) auto; align-items: end; gap: 12px; }
+.fte-filter-staff { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .fte-text-input { position: relative; }
 .fte-text-input svg { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); pointer-events: none; color: #69829e; }
 .fte-text-input input { padding-left: 35px; }

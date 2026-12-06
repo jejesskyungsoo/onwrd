@@ -11,7 +11,7 @@ from sqlalchemy import case, func, or_, select
 from . import schema as s
 from .access import visible
 from .auth import current_user
-from .biu import TKDN_SERVICE, order_number
+from .biu import TKDN_SERVICE, biu_roster_scope, order_number
 from .common import allowed, as_json, fail, local_today
 from .db import connection
 from .workdays import count_workdays, workday_deadline
@@ -30,16 +30,19 @@ def period(start, end):
     return first, last
 
 
-def actual_work(conn, start, end, *, person=None, unit=None, portfolio=None, q="", order_filter=None):
+def actual_work(conn, start, end, *, person=None, unit=None, portfolio=None, q="", order_filter=None, biu_staff=False):
     cutoff = min(end, local_today())
     a, h, e, o = s.assignment.c, s.activity.c, s.employee.c, s.order.c
     employee_terms = [e.archived.is_(False), visible(s.employee)]
+    if biu_staff:
+        employee_terms.append(biu_roster_scope())
     if person:
         employee_terms.append(e.id == person)
     if q.strip():
         employee_terms.append(e.name.icontains(q.strip(), autoescape=True))
 
-    people = conn.execute(select(e.id, e.name).where(*employee_terms).order_by(e.name, e.id)).mappings().all()
+    people = conn.execute(select(e.id, e.name, e.position, e.staff_portfolio, e.service_area)
+                          .where(*employee_terms).order_by(e.name, e.id)).mappings().all()
     potential = {row["id"] for row in people}
 
     terms = [
@@ -100,7 +103,7 @@ def actual_workload(
     unit_name: str = Query("", max_length=120), portfolio_code: str = Query("", max_length=12),
     service_name: str = Query("", max_length=120), work_name: str = Query("", max_length=120),
     product_name: str = Query("", max_length=120), status: str = Query("", max_length=30),
-    conn=Depends(connection), user=Depends(current_user),
+    biu_staff: bool = Query(False), conn=Depends(connection), user=Depends(current_user),
 ):
     allowed(s.RESOURCES["activities"], user)
     start, end = period(start, end)
@@ -128,7 +131,7 @@ def actual_workload(
             fail("Gunakan status baru, berjalan, selesai, atau batal.")
         order_query = order_query.where(o.status == state)
     return as_json(actual_work(conn, start, end, person=person, unit=unit, portfolio=portfolio, q=q,
-                               order_filter=order_query))
+                               order_filter=order_query, biu_staff=biu_staff))
 
 
 @router.get("/schedule")

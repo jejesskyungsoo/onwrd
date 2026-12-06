@@ -529,8 +529,12 @@ export function WorkloadPage(props) {
   }
   if (meta.resources.fte_observations) panels.source_workload = <FteWorkload key={query(initial)}
     initialName={initial.q} initialMonth={initial.month} revision={revision} />;
+  const tabs = tabsFor.workload;
+  const options = meta.biu_workbook
+    ? [...tabs.filter(([key]) => key === "source_workload"), ...tabs.filter(([key]) => key !== "source_workload")]
+    : tabs;
   return <div className="page-stack">
     <Heading title={item[1]} subtitle={item[4]} />
-    <ModuleTabs {...props} options={tabsFor.workload} panels={panels} onChange={() => setRevision(v => v + 1)} />
+    <ModuleTabs {...props} options={options} panels={panels} onChange={() => setRevision(v => v + 1)} />
   </div>;
 }

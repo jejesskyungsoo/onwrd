@@ -11,7 +11,7 @@ from .access import visible
 from .actual_workload import actual_work, period
 from .biu import operational_position, order_number, order_period, progress_state
 from .auth import current_user
-from .biu import biu_portfolio_ids, ledger_included
+from .biu import biu_portfolio_ids, current_fte_scope, ledger_included
 from .common import allowed, as_json, can_access, fail, local_today, log, new_id, one, required_text
 from .db import connection, transaction
 from .personnel import is_order_pic
@@ -320,7 +320,8 @@ def source_fte_terms(sc, person=None):
     f = s.fte_observation.c
     if sc.portfolio and sc.portfolio != "PIK":
         return [f.id < 0]
-    terms = [visible(s.fte_observation), *([f.month >= sc.start.replace(day=1)] if sc.start else [])]
+    terms = [visible(s.fte_observation), current_fte_scope(),
+             *([f.month >= sc.start.replace(day=1)] if sc.start else [])]
     if sc.end:
         terms.append(f.month <= sc.end.replace(day=1))
     if person or sc.pic_id:

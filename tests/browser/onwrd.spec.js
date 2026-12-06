@@ -201,7 +201,7 @@ test("new order recommends personnel and saves two PICs and two Assessors", asyn
   await expect(page.getByRole("heading", { name: "FTE aktual dan pekerjaan personel" })).toBeVisible();
   const actualFilters = page.getByRole("form", { name: "Filter workload aktual" });
   await expect(actualFilters.getByRole("combobox")).toHaveCount(0);
-  await page.getByRole("link", { name: "Referensi FTE TKDN", exact: true }).click();
+  await page.getByRole("link", { name: "FTE & Workload Workbook", exact: true }).click();
   await expect(page.getByRole("heading", { name: "FTE Personel BIU" })).toBeVisible();
   const fteFilters = page.getByRole("form", { name: "Filter workload FTE" });
   await expect(fteFilters.getByRole("combobox")).toHaveCount(0);

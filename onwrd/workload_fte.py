@@ -10,12 +10,14 @@ from sqlalchemy import select
 from . import schema as s
 from .access import visible
 from .auth import current_user
+from .biu import latest_staff_fte
 from .biu_import import DATASET
+from .biu_staff import order_numbers
 from .common import allowed, as_json, fail
 from .db import connection
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
-BASES = ("aktual", "estimasi")
+BASES = ("aktual", "estimasi", "workbook")
 ZERO = Decimal(0)
 PRECISION = Decimal("0.000001")
 
@@ -41,6 +43,10 @@ def fte_value(row):
     return None
 
 
+def count_orders(rows):
+    return len({(identity(row), erp) for row in rows for erp in order_numbers(row["source_orders"])})
+
+
 def summarize(rows):
     values = [(row, fte_value(row)) for row in rows]
     usable = [(row, value) for row, value in values if value is not None]
@@ -56,6 +62,10 @@ def summarize(rows):
         "fte": display_sum([value for _, value in usable]),
         "actual_fte": display_sum(totals["aktual"]),
         "estimated_fte": display_sum(totals["estimasi"]),
+        "workbook_fte": display_sum(totals["workbook"]),
+        "workbook_hours": display_sum([row["hours"] for row, _ in usable
+                                        if row["basis"] == "workbook" and row["hours"] is not None]),
+        "order_count": count_orders(rows),
         "linked_fte": display_sum([value for _, value in verified]),
         "unlinked_fte": display_sum([value for row, value in usable if row["employee_id"] is None]),
         "person_days": display_sum([row["person_days"] for row, _ in usable]),
@@ -71,16 +81,24 @@ def summarize(rows):
 @router.get("/personnel-fte")
 def personnel_fte(
     q: str = Query("", max_length=120), month: str | None = Query(None, max_length=7),
-    conn=Depends(connection), user=Depends(current_user),
+    position: str = Query("", max_length=120), portfolio: str = Query("", max_length=120),
+    service_area: str = Query("", max_length=120), conn=Depends(connection), user=Depends(current_user),
 ):
     allowed(s.RESOURCES["fte_observations"], user)
     requested_month = month_key(month)
     f, e, run = s.fte_observation.c, s.employee.c, s.imports.c
+    staff_batch = conn.scalar(select(latest_staff_fte()))
+    terms = [visible(s.fte_observation), run.id == staff_batch if staff_batch else run.dataset == DATASET]
+    if staff_batch:
+        terms.extend((e.biu_roster.is_(True), e.archived.is_(False), visible(s.employee)))
+    for term, column in ((position, e.position), (portfolio, e.staff_portfolio), (service_area, e.service_area)):
+        if term.strip():
+            terms.append(column.icontains(term.strip(), autoescape=True))
     rows = conn.execute(select(
-        f.employee_id, e.name.label("employee"), f.source_person, f.month, f.basis,
-        f.person_days, f.effective_days, run.filename,
+        f.employee_id, e.name.label("employee"), f.source_person, f.month, f.basis, f.hours, f.source_orders,
+        e.position, e.staff_portfolio, e.service_area, f.person_days, f.effective_days, run.filename,
     ).select_from(s.fte_observation.join(s.imports).outerjoin(s.employee, f.employee_id == e.id))
-        .where(run.dataset == DATASET, visible(s.fte_observation)).order_by(f.id)).mappings().all()
+        .where(*terms).order_by(f.id)).mappings().all()
 
     dated = [row["month"] for row in rows if row["month"]]
     measured = [row["month"] for row in rows if fte_value(row) is not None]
@@ -92,7 +110,9 @@ def personnel_fte(
     matches = [row for row in rows if matching_people is None or identity(row) in matching_people]
     by_month = defaultdict(list)
     by_person = defaultdict(list)
+    history = defaultdict(list)
     for row in matches:
+        history[identity(row)].append(row)
         if row["month"]:
             by_month[row["month"]].append(row)
             if row["month"] == chosen:
@@ -103,7 +123,9 @@ def personnel_fte(
         employees.append({
             "employee_id": first["employee_id"],
             "name": first["employee"] or first["source_person"],
-            "source_name": first["source_person"],
+            "source_name": first["source_person"], "position": first["position"],
+            "staff_portfolio": first["staff_portfolio"], "service_area": first["service_area"],
+            "total_orders": count_orders(history[identity(first)]),
             **summarize(group),
         })
     employees.sort(key=lambda row: (row["fte"] is None, -(row["fte"] or ZERO), row["name"].casefold(),
@@ -114,5 +136,6 @@ def personnel_fte(
         "months": [dict(month=period, **summarize(group)) for period, group in sorted(by_month.items())],
         "people": employees,
         "source": {"filename": rows[0]["filename"] if rows else None, "portfolio": "PIK", "service": "TKDN",
-                   "rows": len(rows), "without_month": sum(row["month"] is None for row in rows)},
+                   "biu_staff": bool(staff_batch), "rows": len(matches), "order_count": count_orders(matches),
+                   "without_month": sum(row["month"] is None for row in matches)},
     })

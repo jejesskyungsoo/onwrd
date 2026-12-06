@@ -9,6 +9,7 @@ SEMARANG = "Cabang Semarang"
 PORTFOLIO_SEGMENTS = {"11": "PIK", "12": "LSI", "16": "MIN", "17": "BTBR", "19": "KSP"}
 TKDN_PAIR = ("11", "014")
 TKDN_SERVICE = "PIK-TKDN"
+STAFF_FTE_DATASET = "biu-staff-workload"
 BIU_WORKFLOW = "BIU – alur non-TKDN"
 TKDN_WORKFLOW = "TKDN – alur operasional"
 BIU_STEPS = (
@@ -47,6 +48,21 @@ EVIDENCE_KINDS = {"invoice": ("INVOICE", "CM-INVOICE"), "pad": ("PAD", "CM-PAD")
 
 def biu_portfolio_ids():
     return select(s.portfolio.c.id).where(s.portfolio.c.code.in_(tuple(PORTFOLIO_SEGMENTS.values())))
+
+
+def biu_roster_scope():
+    roster = s.employee.alias("verified_biu_roster").c
+    return or_(s.employee.c.biu_roster.is_(True), ~exists(select(roster.id).where(roster.biu_roster.is_(True))))
+
+
+def latest_staff_fte():
+    runs = s.imports.c
+    return select(func.max(runs.id)).where(runs.dataset == STAFF_FTE_DATASET).correlate(None).scalar_subquery()
+
+
+def current_fte_scope():
+    latest = latest_staff_fte()
+    return or_(latest.is_(None), s.fte_observation.c.import_id == latest)
 
 
 def ledger_included(ledger, review):

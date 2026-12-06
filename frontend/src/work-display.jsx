@@ -123,8 +123,8 @@ export function ActualWorkload({ initial = {}, revision = 0 }) {
   const [person, setPerson] = useState(initial.person || "");
   const [offset, setOffset] = useState(0);
   const pageSize = 12;
-  const list = useRequest("/personnel/actual-workload" + query(filters), revision);
-  const detail = useRequest(person ? "/personnel/actual-workload" + query({ ...filters, person }) : null, revision);
+  const list = useRequest("/personnel/actual-workload" + query({ ...filters, biu_staff: true }), revision);
+  const detail = useRequest(person ? "/personnel/actual-workload" + query({ ...filters, person, biu_staff: true }) : null, revision);
   const results = list.data?.people || [];
   const active = results.filter(row => row.order_count > 0);
   const recorded = results.filter(row => row.actual_hours !== null);
@@ -170,7 +170,9 @@ export function ActualWorkload({ initial = {}, revision = 0 }) {
               return <article className="card person-card" key={row.id}>
                 <div className="person-card-head">
                   <span className="person-initials" aria-hidden="true">{row.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase()}</span>
-                  <div><h3>{row.name}</h3><small>{row.incomplete_orders ? number(row.incomplete_orders) + " pekerjaan dengan jam belum lengkap" :
+                  <div><h3>{row.name}</h3>
+                    {(row.position || row.service_area) && <p className="muted">{[row.position, row.service_area].filter(Boolean).join(" · ")}</p>}
+                    <small>{row.incomplete_orders ? number(row.incomplete_orders) + " pekerjaan dengan jam belum lengkap" :
                     row.order_count ? "Jam aktual tercatat" : "Belum ada pekerjaan tercatat"}</small></div>
                 </div>
                 <PersonLoad ratio={row.actual_fte} />
