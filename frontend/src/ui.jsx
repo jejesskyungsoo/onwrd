@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, ChevronDown, CircleAlert, Inbox, LoaderCircle, X } from "lucide-react";
 import { api, date, money, number, query, useRequest } from "./api";
 import { roleNames } from "./navigation";
+import sucofindoLogo from "./assets/sucofindo.png";
 
-export function Mark({ small = false }) {
-  return <div className={"brand " + (small ? "brand-small" : "")}>
-    <span className="brand-symbol" aria-hidden="true"><span></span><span></span><span></span></span>
-    <span>ONWRD</span>
+export function Mark({ small = false, subtitle }) {
+  return <div className={small ? "brand brand-small" : "brand"}>
+    <img className="brand-logo" src={sucofindoLogo} alt="SUCOFINDO" width={3840} height={2647} />
+    <span className="brand-name">ONWRD{subtitle && <small>{subtitle}</small>}</span>
   </div>;
 }
 

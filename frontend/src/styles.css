@@ -78,13 +78,12 @@ label.field i { font-style: normal; color: #b23737; }
   padding: 0; font-size: 12px; font-weight: 720; line-height: 1.5;
 }
 .text-link:hover { text-decoration: underline; }
-.brand { display: flex; align-items: center; gap: 11px; font-size: 27px; font-weight: 820; letter-spacing: .025em; }
+.brand { display: flex; align-items: center; gap: 14px; font-size: 27px; font-weight: 820; letter-spacing: .025em; }
+.brand-logo { display: block; flex: 0 0 auto; width: 92px; height: auto; }
 .brand-small { font-size: 21px; gap: 10px; }
-.brand-symbol { display: inline-flex; align-items: end; justify-content: center; gap: 3px; border-radius: 10px; background: linear-gradient(140deg, #4276ed, #244fc5); box-shadow: 0 3px 8px #254fc42b; width: 36px; height: 36px; padding-bottom: 10px; color: white; }
-.brand-symbol span { width: 3.5px; border-radius: 2px; background: currentColor; height: 7px; transform: rotate(16deg); }
-.brand-symbol span:nth-child(2) { height: 11px; }
-.brand-symbol span:nth-child(3) { height: 15px; }
-.brand-small .brand-symbol { width: 31px; height: 31px; border-radius: 8px; padding-bottom: 8px; }
+.brand-small .brand-logo { width: 64px; }
+.brand-name { display: grid; gap: 3px; line-height: 1.15; }
+.brand-name small { color: var(--ink-soft); font-size: 11px; font-weight: 650; letter-spacing: 0; line-height: 1.4; }
 .splash { display: grid; place-content: center; min-height: 100vh; justify-items: center; gap: 14px; }
 .loading, .empty { display: flex; align-items: center; justify-content: center; color: var(--ink-soft); text-align: center; }
 .loading { gap: 8px; font-size: 13px; padding: 20px; }
@@ -142,8 +141,7 @@ label.field i { font-style: normal; color: #b23737; }
   height: 100vh; height: 100dvh; position: sticky; top: 0; display: flex; flex-direction: column;
   background: var(--white); color: var(--ink); border-right: 1px solid var(--line); overflow: hidden;
 }
-.sidebar-brand { padding: 23px 20px 20px; display: grid; gap: 5px; border-bottom: 1px solid var(--line); }
-.sidebar-brand > span { color: var(--ink-soft); font-size: 11px; font-weight: 650; margin-left: 41px; }
+.sidebar-brand { padding: 23px 20px 20px; display: block; border-bottom: 1px solid var(--line); }
 .sidebar nav { flex: 1; overflow: auto; padding: 15px 11px; scrollbar-width: thin; scrollbar-color: #c5d3e6 transparent; }
 .nav-group { display: grid; gap: 3px; margin-bottom: 5px; }
 .nav-group a, .nav-group-button {
@@ -424,6 +422,7 @@ button.text-link { border: 0; background: none; padding: 0; text-align: left; cu
   .login-hero { min-height: 0; padding: 27px 22px; gap: 22px; }
   .login-message h1 { font-size: 35px; margin: 9px 0 10px; }
   .login-hero .brand { font-size: 20px; }
+  .login-hero .brand-logo { width: 70px; }
   .login-box { padding: 20px 15px 30px; }
   .login-box form { gap: 14px; border-radius: 17px; }
 }

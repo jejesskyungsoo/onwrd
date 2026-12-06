@@ -83,7 +83,7 @@ function Shell({ user, meta, logout }) {
     {navOpen && <button className="mobile-dimmer" aria-label="Tutup navigasi" onClick={() => setNavOpen(false)} />}
     <aside className={"sidebar " + (navOpen ? "sidebar-open" : "")}>
       <a href={link("dashboard")} className="sidebar-brand" aria-label="ONWRD, kembali ke dashboard">
-        <Mark small /><span>Inspeksi Umum</span>
+        <Mark small subtitle="Inspeksi Umum" />
       </a>
       <nav aria-label="Menu utama">
         {sections.map((group) => {
