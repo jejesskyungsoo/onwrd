@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from . import schema as s
 from .common import as_json, fail, log, new_id
-from .config import settings
+from .config import flag, settings
 from .db import transaction
 
 FILES = {
@@ -400,9 +400,10 @@ def locate(folder, dataset):
     return options[0]
 
 
-def may_import():
+def may_import(*, browser=False):
     cfg = settings()
-    if cfg.demo:
+    local_demo_upload = browser and cfg.local_database and not cfg.production and flag("ONWRD_BROWSER_DEMO_IMPORT")
+    if cfg.demo and not local_demo_upload:
         fail("Impor data internal hanya tersedia pada dataset utama.", 409)
     if not cfg.local_database and not cfg.allow_remote_import:
         fail("Impor ke database jaringan memerlukan persetujuan transfer dan ONWRD_ALLOW_REMOTE_IMPORT=true.", 403)

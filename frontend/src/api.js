@@ -51,7 +51,14 @@ export function link(page, values) {
 
 export function position() {
   const [page, search] = window.location.hash.replace(/^#\/?/, "").split("?");
-  return { page: page || "dashboard", filters: Object.fromEntries(new URLSearchParams(search || "")) };
+  const filters = Object.fromEntries(new URLSearchParams(search || ""));
+  const tabAliases = {
+    personnel: { competencies: "competency", training_records: "competency" },
+    master: { calendar_days: "standards", fte_parameters: "standards", workload_policy: "standards" },
+    users: { audit_events: "audit" },
+    imports: { import_runs: "audit", import_rows: "audit", data_quality: "audit" },
+  };
+  return { page: tabAliases[page]?.[filters.tab] || page || "dashboard", filters };
 }
 
 const numerals = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 2 });

@@ -8,6 +8,8 @@ import { portfolioNames, tabsFor } from "./navigation";
 import { Heading, ModuleTabs, ResourcePanel } from "./modules";
 import { PersonnelWorkload } from "./personnel";
 import { FteWorkload } from "./fte-workload";
+import { RefreshActions } from "./governance";
+import { ForecastPanel, ProjectFinancePanel } from "./forecast";
 import { ActualWorkload, DashboardDrafts, PersonnelSchedule, registrationLabels } from "./work-display";
 import { Banner, Dialog, Download, Empty, Field, Loading, Reference } from "./ui";
 
@@ -29,9 +31,10 @@ const total = (rows, key) => {
 };
 const statuses = ["baru", "berjalan", "selesai", "batal"];
 
-function ScopeFilters({ filters, onChange, financial, hideYears = false, advancedDefault = false, allowPerson = false, dateOnly = false }) {
+function ScopeFilters({ filters, onChange, financial, hideYears = false, advancedDefault = false, allowPerson = false, dateOnly = false, showDetail = true }) {
   const [advanced, setAdvanced] = useState(advancedDefault);
   const opts = useRequest(financial ? "/units" : null).data || [];
+  const portfolios = useRequest(dateOnly ? null : "/records/portfolios?sort=code&direction=asc&limit=100").data?.items || [];
   const set = (key, value) => onChange({ ...filters, [key]: value });
   const selectedYear = filters.from?.slice(0, 4);
   const completeYear = filters.from === selectedYear + "-01-01" && filters.to === selectedYear + "-12-31";
@@ -46,7 +49,7 @@ function ScopeFilters({ filters, onChange, financial, hideYears = false, advance
       </label>}
       {!dateOnly && <label className="control"><Layers size={16} /><span className="sr-only">Portofolio</span>
         <select aria-label="Portofolio" value={filters.portfolio || ""} onChange={(e) => set("portfolio", e.target.value)}><option value="">Semua portofolio</option>
-          {Object.entries(portfolioNames).map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select>
+          {portfolios.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}</select>
       </label>}
       {financial && <label className="control"><span className="sr-only">Unit sumber pendapatan</span>
         <select aria-label="Unit sumber pendapatan" value={filters.unit || semarang} onChange={(e) => set("unit", e.target.value)}>
@@ -58,7 +61,7 @@ function ScopeFilters({ filters, onChange, financial, hideYears = false, advance
     {(advanced || hideYears) && <div className="scope-advanced">
       <Field label="Dari tanggal"><input type="date" value={filters.from || ""} onChange={(e) => set("from", e.target.value)} /></Field>
       <Field label="Sampai tanggal"><input type="date" value={filters.to || ""} onChange={(e) => set("to", e.target.value)} /></Field>
-      {!allowPerson && !dateOnly && <>
+      {showDetail && !allowPerson && !dateOnly && <>
         <Field label="Pelanggan"><Reference resource="orders" field="customer_id" value={filters.customer_id} onChange={(id) => set("customer_id", id)} /></Field>
         <Field label="PIC"><Reference resource="orders" field="pic_id" value={filters.pic_id} onChange={(id) => set("pic_id", id)} /></Field>
         <Field label="Status order"><select value={filters.status || ""} onChange={(e) => set("status", e.target.value)}>
@@ -71,7 +74,7 @@ function ScopeFilters({ filters, onChange, financial, hideYears = false, advance
 }
 
 function Stat({ label, value, foot, icon: Icon, tone = "blue", href }) {
-  return <div className="card stat">
+  return <div className="card stat" data-tone={tone}>
     <div className="stat-top"><span>{label}</span><i className={"metric-icon metric-" + tone}><Icon size={19} strokeWidth={1.9} /></i></div>
     <strong className="stat-value">{value}</strong>
     {foot && <div className="stat-foot">{href ? <a className="text-link" href={href}>{foot}<ArrowRight size={13} /></a> : foot}</div>}
@@ -133,17 +136,18 @@ function HistoricalChart({ financial, filters }) {
 }
 
 function Portfolio({ metrics, filters }) {
-  const values = Object.entries(portfolioNames).filter(([code]) => !filters.portfolio || filters.portfolio === code);
+  const catalog = useRequest("/records/portfolios?sort=code&direction=asc&limit=100");
+  const values = (catalog.data?.items || []).filter(({ code }) => !filters.portfolio || filters.portfolio === code);
   const rows = metrics.operations.orders_by_portfolio;
   const max = Math.max(1, ...Object.values(rows));
   return <section className="card portfolio-card">
-    <div className="card-head"><div><h2>Portofolio</h2><p>Order aktif pada periode terpilih.</p></div><span className="metric-icon metric-blue"><Layers size={18} /></span></div>
-    <div className="portfolio-list">
-      {values.map(([code, name]) => <div className="portfolio-row" key={code}>
+    <div className="card-head"><div><h2>Portofolio</h2><p>Order tercatat pada periode terpilih.</p></div><span className="metric-icon metric-blue"><Layers size={18} /></span></div>
+    {catalog.error ? <Banner tone="error">{catalog.error}</Banner> : !catalog.data ? <Loading /> : <div className="portfolio-list">
+      {values.map(({ code, name }) => <div className="portfolio-row" key={code}>
         <span className={"portfolio-chip portfolio-" + code.toLowerCase()}>{code}</span><span>{name}</span>
         <div className="portfolio-line"><i style={{ width: (rows[code] || 0) / max * 100 + "%" }} /></div><strong>{rows[code] || 0}</strong>
       </div>)}
-    </div>
+    </div>}
   </section>;
 }
 
@@ -162,82 +166,170 @@ function Priority({ items, canIssues }) {
   </section>;
 }
 
-function DashboardMetrics({ data, filters, meta }) {
+function BranchDashboard({ data, filters }) {
+  const { operations, financial, pad } = data;
+  const scope = { ...filters, biu_only: undefined };
+  const competency = data.competency_expiration;
+  return <>
+    <div className="stats-grid branch-metrics">
+      <Stat label="Order aktif" icon={ClipboardList} value={number(operations.registration_counts.aktif || 0)}
+        foot="Lihat pekerjaan aktif" href={link("tracking", { ...scope, registration: "aktif" })} />
+      <Stat label="Melewati target" icon={Activity} value={number(operations.active_overdue)} tone="orange"
+        foot={number(operations.active_due_soon) + " mendekati tenggat"} />
+      {pad && <Stat label="PAD aktual" icon={ChartNoAxesCombined} value={money(pad.actual)} tone="teal"
+        foot="Tinjau PAD per order" href={link("order-finance", scope)} />}
+      {financial && <Stat label="Realisasi pendapatan" icon={TrendingUp} value={money(financial.actual)} tone="purple"
+        foot={financial.achievement == null ? "Lihat pendapatan dan RKAP" : percentage(financial.achievement) + " terhadap RKAP"}
+        href={link("revenue", scope)} />}
+    </div>
+    <div className="overview-grid">
+      <Portfolio metrics={data} filters={filters} />
+      {data.workload_rank_period && <section className="card">
+        <div className="card-head"><div><h2>Beban personel tertinggi</h2>
+          <p>{date(data.workload_rank_period.from)} – {date(data.workload_rank_period.to)}</p></div>
+          <span className="metric-icon metric-teal"><Gauge size={18} /></span></div>
+        {data.top_workload?.length ? <ul className="dashboard-ranking">
+          {data.top_workload.map((row, index) => <li key={row.id}>
+            <span className="ranking-position">{index + 1}</span>
+            <div><a className="text-link" href={link("workload", { ...data.workload_rank_period, person: row.id })}>{row.name}</a>
+              <small className="subline">{number(row.order_count)} pekerjaan · {number(row.actual_hours)} jam aktual</small></div>
+            <strong>{number(row.actual_fte)} FTE</strong></li>)}
+        </ul> : <Empty title="Belum ada aktivitas disetujui" />}
+      </section>}
+    </div>
+    <div className="overview-grid">
+      <DashboardDrafts key={query(filters)} filters={filters} />
+      {competency && <section className="card">
+        <div className="card-head"><div><h2>Masa berlaku kompetensi</h2>
+          <p>{number(competency.upcoming)} berakhir dalam 30 hari</p></div>
+          <span className="metric-icon metric-orange"><CalendarDays size={18} /></span></div>
+        {competency.items?.length ? <ul className="dashboard-ranking">
+          {competency.items.map(row => <li key={row.id}>
+            <div><a className="text-link" href={link("competency", { id: row.id })}>{row.name}</a>
+              <small className="subline">{row.employee}</small></div>
+            <strong>{number(row.remaining_days)} hari</strong>
+          </li>)}
+        </ul> : <Empty title="Belum ada kompetensi yang mendekati jatuh tempo" />}
+      </section>}
+    </div>
+  </>;
+}
+
+function OperationsDashboard({ data, filters, canIssues, drafts = true }) {
   const operations = data.operations;
-  const fin = data.financial;
-  const workload = data.workload;
-  const retained = total(fin?.source.filter((row) => row.currency === "IDR"), "retained_total");
-  const counts = operations.registration_counts || {};
+  const stages = operations.by_stage || [];
+  const states = operations.registration_counts || {};
+  const highest = Math.max(1, ...stages.map(row => row.count));
   return <>
     <div className="stats-grid">
-      {fin && <Stat label="Transaksi sumber (IDR)" icon={BarChart3} value={money(retained)} foot="Tinjau nilai sumber" href={link("revenue", filters)} tone="blue" />}
-      <Stat label="Order terpantau" icon={ClipboardList} value={number(operations.orders)} foot={number(operations.products) + " produk terdaftar"}
-        href={link("orders", { from: filters.from, to: filters.to, portfolio: filters.portfolio, f_pic_id: filters.pic_id, f_customer_id: filters.customer_id, f_status: filters.status })} tone="teal" />
-      <Stat label="Ketepatan SLA" icon={Activity} value={percentage(operations.sla_rate)}
-        foot={operations.verified_completions ? number(operations.verified_completions) + " tahap dengan target" : "Belum ada tahap terverifikasi"}
-        href={meta.resources.project_stages ? link("tracking") : null} tone="orange" />
-      {workload && <Stat label="Jam aktual disetujui" icon={Gauge} value={number(workload.actual)}
-        foot="Lihat FTE aktual per personel" href={link("workload", { ...data.workload_rank_period, unit_name: filters.unit === "semua" ? "" : filters.unit, portfolio_code: filters.portfolio })} tone="purple" />}
+      <Stat label="Order terpantau" icon={ClipboardList} value={number(operations.orders)} />
+      <Stat label="Aktif berjalan" icon={Activity} value={number(states.aktif || 0)} tone="teal" />
+      <Stat label="Order lewat target" icon={CalendarDays} value={number(operations.active_overdue)} tone="orange" />
+      <Stat label="Ketepatan SLA" icon={Gauge} value={percentage(operations.sla_rate)} tone="purple"
+        foot={number(operations.verified_completions) + " penyelesaian terverifikasi"} />
     </div>
     <section className="card panel stack">
-      <h2>Monitoring pekerjaan</h2>
+      <h2>Status registrasi order</h2>
       <div className="registration-overview">
-        {["belum_mulai", "aktif", "historis"].map(state => <a className="registration-item"
-          key={state} href={link("tracking", { from: filters.from, to: filters.to, portfolio: filters.portfolio, unit: filters.unit, customer_id: filters.customer_id, pic_id: filters.pic_id, status: filters.status, registration: state })}>
-          <span>{registrationLabels[state]}</span><strong>{number(counts[state] ?? 0)}</strong>
+        {["belum_mulai", "aktif", "historis"].map(state => <a className="registration-item" key={state}
+          href={link("tracking", { ...filters, registration: state })}>
+          <span>{registrationLabels[state]}</span><strong>{number(states[state] || 0)}</strong>
         </a>)}
       </div>
-      <p className="muted">{number(operations.active_overdue)} pekerjaan aktif melewati target · {number(operations.active_due_soon)} jatuh tempo dalam 7 hari.</p>
+      <p className="muted">Open ERP, belum mulai berarti nomor ERP sudah tercatat dan pelaksanaan belum dimulai.</p>
     </section>
     <div className="overview-grid">
-      {fin ? <HistoricalChart financial={fin} filters={filters} /> : <Priority items={operations.priorities} canIssues={Boolean(meta.resources.issues)} />}
-      <Portfolio metrics={data} filters={filters} />
+      <section className="card panel stack">
+        <div className="section-heading"><h2>Order aktif per tahap</h2>
+          <a className="text-link" href={link("tracking", { ...filters, registration: "aktif" })}>Buka progres <ArrowRight size={14} /></a></div>
+        {stages.length ? <ul className="stage-distribution">{stages.map(row => <li key={row.stage}>
+          <span>{row.stage}</span><span className="workload-track" aria-hidden="true"><i style={{ width: row.count / highest * 100 + "%" }} /></span>
+          <strong>{number(row.count)}</strong>
+        </li>)}</ul> : <Empty title="Belum ada tahap aktif pada cakupan ini" />}
+      </section>
+      <Priority items={operations.priorities} canIssues={canIssues} />
     </div>
-    <div className="overview-grid">
-      {fin && <Priority items={operations.priorities} canIssues={Boolean(meta.resources.issues)} />}
-      {(fin || data.pad) && <section className="card">
-        <div className="card-head"><div><h2>Ringkasan finansial</h2><p>Realisasi dan rencana pada periode terpilih.</p></div></div>
-        <dl className="finance-summary">
-          {fin && <><div><dt>Realisasi pendapatan</dt><dd>{money(fin.actual)}</dd></div>
-            <div><dt>Capaian RKAP</dt><dd>{percentage(fin.achievement)}</dd></div>
-            <div><dt>Saldo invoice terbit</dt><dd>{money(data.invoice_balance)}</dd></div></>}
-          {data.pad && <><div><dt>PAD aktual disetujui</dt><dd>{money(data.pad.actual)}</dd></div>
-            <div><dt>Prognosa PAD terbuka</dt><dd>{money(data.pad.forecast)}</dd></div></>}
-        </dl>
-      </section>}
+    <section className="card table-card">
+      <div className="table-title"><div><h2>Mendekati tenggat</h2><span>Order aktif dengan target dalam tujuh hari</span></div></div>
+      <ResultTable headers={["Nomor order", "Pekerjaan", "Pelanggan", "Target"]} records={operations.due_orders || []}
+        empty="Belum ada pekerjaan yang mendekati tenggat" render={row => [
+          <a className="text-link" href={link("orders", { id: row.id })}>{row.number}</a>, row.title, row.customer, date(row.target_on),
+        ]} />
+    </section>
+    {drafts && <DashboardDrafts key={query(filters)} filters={filters} />}
+  </>;
+}
+
+function FinanceDashboard({ data, filters, resources }) {
+  const fin = data.financial;
+  const pad = data.pad;
+  const target = Number(fin?.target);
+  const achievement = fin?.achievement;
+  return <>
+    <div className="stats-grid">
+      {pad && <>
+        <Stat label="PAD aktual" icon={ClipboardList} value={money(pad.actual)} tone="teal"
+          foot="Lihat PAD" href={link("order-finance", { tab: "pad" })} />
+        <Stat label="Prognosa PAD" icon={ChartNoAxesCombined} value={money(pad.forecast)}
+          foot="Lihat prognosa" href={link("pad-forecast", filters)} />
+      </>}
+      {resources.invoices && <Stat label="Saldo tagihan" icon={CalendarDays} value={money(data.invoice_balance)} tone="orange"
+        foot="Lihat tagihan dan pembayaran" href={link("invoices")} />}
+      {fin && <Stat label="Realisasi terhadap RKAP" icon={TrendingUp} value={percentage(achievement)} tone="purple"
+        foot="Lihat pendapatan dan RKAP" href={link("revenue", filters)} />}
     </div>
-    {(data.workload_rank_period || data.competency_expiration) && <div className="overview-grid">
-      {data.workload_rank_period && <section className="card panel stack">
-        <h2>FTE aktual tertinggi</h2>
-        <p className="muted">{date(data.workload_rank_period.from)} – {date(data.workload_rank_period.to)}</p>
-        {data.top_workload.length ? <ol className="personnel-facts">{data.top_workload.map(row =>
-          <li key={row.id}><a className="text-link" href={link("workload", { ...data.workload_rank_period, person: row.id })}>{row.name}</a>
-            {" · " + number(row.actual_fte) + " FTE · " + number(row.order_count) + " pekerjaan"}</li>)}</ol> :
-          <p className="muted">Belum ada jam aktual yang disetujui untuk periode ini.</p>}
-      </section>}
-      {data.competency_expiration && <section className="card panel stack">
-        <h2>Masa berlaku kompetensi</h2>
-        <div>{number(data.competency_expiration.upcoming)} kompetensi berakhir dalam 30 hari.</div>
-        <a className="text-link" href={link("personnel", { tab: "competencies" })}>Lihat kompetensi <ArrowRight size={14} /></a>
-      </section>}
-    </div>}
+    {fin && <section className="card">
+      <div className="card-head"><div><h2>Realisasi pendapatan bulanan</h2><p>Jurnal diakui · IDR</p></div></div>
+      <div className="panel">
+        <div className="section-heading"><span>Realisasi <strong>{money(fin.actual)}</strong></span><span>RKAP <strong>{money(fin.target)}</strong></span></div>
+        {achievement != null && target > 0 && <div className="workload-track" aria-label={"Capaian RKAP " + percentage(achievement)}>
+          <i style={{ width: Math.min(100, Math.max(0, Number(achievement))) + "%" }} /></div>}
+      </div>
+      {fin.months?.some(row => row.actual != null) ? <Chart rows={fin.months} value="actual" label="Realisasi pendapatan bulanan dalam IDR"
+        href={row => link("revenue", { ...filters, ...monthRange(row.period), tab: "revenue_actuals" })} /> :
+        <Empty title="Jurnal pendapatan belum tersedia untuk periode ini" />}
+    </section>}
+    {fin && <HistoricalChart financial={fin} filters={filters} />}
+    {!fin && !pad && !resources.invoices && <Empty title="Akun ini belum memiliki akses ringkasan keuangan" />}
   </>;
 }
 
 export function Dashboard({ route, meta, user }) {
   const [filters, setFilters] = useState(() => ({ ...initial(route), unit: route.filters.unit || "semua" }));
-  const scopeQuery = query(filters);
-  const { data, error, loading } = useRequest("/analytics/dashboard" + scopeQuery);
-  const canExport = ["admin", "manager", "coordinator", "finance"].includes(user.role);
+  const [revision, setRevision] = useState(0);
+  const resources = meta.resources;
+  const tabs = [["executive", "Ringkasan Cabang"], ["operational", "Monitoring Operasional"],
+    ...(resources.pad || resources.revenue_actuals || resources.invoices ? [["financial", "Ringkasan Keuangan"]] : [])];
+  const requested = route.filters.tab === "actions" ? "operational" : route.filters.tab;
+  const tab = tabs.some(([key]) => key === requested) ? requested : "executive";
+  const actions = resources.action_items;
+  const scope = query({ ...filters, detail_ops: tab === "operational" });
+  const request = useRequest(resources.orders ? "/analytics/dashboard" + scope : null, revision);
+  if (!resources.orders) return <div className="page-stack"><Heading title="Dashboard" />
+    <Empty title="Ringkasan operasional tidak tersedia untuk akun ini" /></div>;
+  const actionsAllowed = ["admin", "manager", "coordinator", "finance"].includes(user.role);
   return <div className="page-stack">
-    <Heading title="Ringkasan Kinerja" subtitle="Bidang Inspeksi Umum · PT SUCOFINDO Cabang Semarang">
-      {canExport && <Download href={"/export/report" + scopeQuery}>Ekspor laporan</Download>}
+    <Heading title={tabs.find(([key]) => tab === key)[1]} subtitle="Bidang Inspeksi Umum · Cabang Semarang">
+      {actionsAllowed && <Download href={"/export/report" + query(filters)}>Ekspor laporan</Download>}
     </Heading>
-    <ScopeFilters filters={filters} onChange={setFilters} financial={Boolean(meta.resources.orders)} />
-    {meta.resources.orders && <DashboardDrafts key={scopeQuery} filters={filters} />}
-    {error ? <Banner tone="error">{error}</Banner> : data ? <DashboardMetrics data={data} filters={filters} meta={meta} /> : loading && <Loading />}
+    <div className="tabs dashboard-tabs" aria-label="Bagian dashboard">
+      {tabs.map(([key, title]) => <a key={key} href={link("dashboard", { tab: key })}
+        aria-current={tab === key ? "page" : undefined} className={tab === key ? "is-current" : ""}>{title}</a>)}
+    </div>
+    <ScopeFilters filters={filters} onChange={setFilters} financial />
+    {request.error ? <Banner tone="error">{request.error}</Banner> : !request.data ? <Loading /> :
+      tab === "operational" ? <OperationsDashboard data={request.data} filters={filters} canIssues={Boolean(resources.issues)} /> :
+      tab === "financial" ? <FinanceDashboard data={request.data} filters={filters} resources={resources} /> :
+      <BranchDashboard data={request.data} filters={filters} />}
+    {tab === "operational" && actions && <details className="card panel review-details" open={route.filters.tab === "actions" || undefined}>
+      <summary>Peringatan & tindakan</summary>
+      <div className="stack">{actions.writable && <RefreshActions done={() => setRevision(value => value + 1)} />}
+        <ResourcePanel key={revision} name="action_items" route={route} meta={meta} user={user} /></div>
+    </details>}
   </div>;
 }
+
+
 
 function ResultTable({ headers, records, render, empty = "Belum ada data dalam periode ini" }) {
   if (!records.length) return <Empty title={empty} />;
@@ -264,7 +356,7 @@ function RevenueOverview({ result, filters }) {
       <div className="card-head"><div><h2>Realisasi, RKAP, dan forecast</h2>
         <p>Pertumbuhan {percentage(result.growth)} · Laba terhitung {money(result.profit)}</p></div></div>
       <ResultTable headers={["Portofolio", "Realisasi", "Kontribusi (%)"]} records={result.portfolios} render={(row) => [
-        portfolioNames[row.code], money(row.amount), row.amount != null && Number(result.actual) !== 0 ?
+        portfolioNames[row.code] || row.code, money(row.amount), row.amount != null && Number(result.actual) !== 0 ?
           percentage(Number(row.amount) / Number(result.actual) * 100) : "—",
       ]} />
       <ResultTable headers={["Bulan", "Realisasi", "Target", "Forecast"]} records={result.months} render={(row) => [
@@ -381,20 +473,47 @@ export function FinancePage(props) {
       <PadComparison filters={filters} current={data.data.months} revision={revision} />
     </section>)}
     {isRevenue && route.filters.tab === "account_mappings" && <Unmapped key={query(filters)} filters={filters} />}
-    {isRevenue ? <ModuleTabs {...props} onChange={update} /> :
+    {isRevenue ? <ModuleTabs {...props} onChange={update} panels={{
+      forecast_models: <ForecastPanel canSave={meta.resources.revenue_actuals?.writable} />,
+      project_finance: <ProjectFinancePanel />,
+    }} /> :
       <ResourcePanel key={revision} name="pad_snapshots" route={route} meta={meta} user={user} />}
     {snapshot && <PadSnapshot filters={filters} onClose={() => setSnapshot(false)} onDone={() => { setSnapshot(false); update(); }} />}
   </div>;
 }
 
-export function ReportsPage({ route, meta, user, item }) {
+export function ReportsPage({ route, meta, item }) {
   const [filters, setFilters] = useState(() => initial(route));
-  const request = useRequest("/analytics/dashboard" + query(filters));
+  const resources = meta.resources;
+  const tabs = [["operasional", "Operasional"], ...(resources.activities ? [["personel", "Personel"]] : []),
+    ...(resources.revenue_actuals || resources.pad || resources.invoices ? [["keuangan", "Keuangan"]] : [])];
+  const tab = tabs.some(([key]) => key === route.filters.tab) ? route.filters.tab : "operasional";
+  const queryStaff = { from: filters.from, to: filters.to,
+    unit_name: filters.unit === "semua" ? "" : filters.unit, portfolio_code: filters.portfolio };
+  const request = useRequest(tab === "personel" ?
+    "/analytics/personnel-report" + query(filters) :
+    "/analytics/dashboard" + query({ ...filters, detail_ops: tab === "operasional" }));
   return <div className="page-stack">
-    <Heading title={item[1]} subtitle={item[4]}><Download href={"/export/report" + query(filters)}>Unduh laporan Excel</Download></Heading>
-    <ScopeFilters filters={filters} onChange={setFilters} financial={Boolean(meta.resources.revenue_ledger)} />
+    <Heading title={item[1]} subtitle={item[4]}>
+      <Download href={"/export/report" + query({ ...filters, section: tab })}>Unduh laporan Excel</Download>
+    </Heading>
+    <div className="tabs dashboard-tabs" aria-label="Jenis laporan">
+      {tabs.map(([key, title]) => <a key={key} href={link("reports", { tab: key })} className={tab === key ? "is-current" : ""}
+        aria-current={tab === key ? "page" : undefined}>{title}</a>)}
+    </div>
+    <ScopeFilters filters={filters} onChange={setFilters} financial showDetail={tab !== "personel"} />
     {request.error ? <Banner tone="error">{request.error}</Banner> : !request.data ? <Loading /> :
-      <DashboardMetrics data={request.data} filters={filters} meta={meta} />}
+      tab === "operasional" ? <OperationsDashboard data={request.data} filters={filters} canIssues={Boolean(resources.issues)} drafts={false} /> :
+      tab === "keuangan" ? <FinanceDashboard data={request.data} filters={filters} resources={resources} /> :
+      <section className="card table-card">
+        <div className="table-title"><div><h2>Rekap pekerjaan personel</h2>
+          <span>{date(request.data.from)} – {date(request.data.to)} · {number(request.data.standard_hours)} jam standar</span></div></div>
+        <ResultTable headers={["Personel", "Pekerjaan", "Jam aktual", "FTE aktual"]} records={request.data.people.filter(row => row.order_count > 0)}
+          empty="Belum ada pekerjaan personel pada periode ini" render={row => [
+            <a className="text-link" href={link("workload", { ...queryStaff, person: row.id })}>{row.name}</a>,
+            number(row.order_count), number(row.actual_hours), number(row.actual_fte),
+          ]} />
+      </section>}
   </div>;
 }
 

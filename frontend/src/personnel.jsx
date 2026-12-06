@@ -12,6 +12,7 @@ export function teamPayload(team) {
 }
 
 export function catalogFilters(field, values) {
+  if (field === "site_id") return { customer_id: values.customer_id };
   if (field === "service_id") return { portfolio_id: values.portfolio_id, subportfolio_id: values.subportfolio_id };
   if (field === "subportfolio_id") return { portfolio_id: values.portfolio_id };
   if (field === "work_type_id" || field === "catalog_product_id") {

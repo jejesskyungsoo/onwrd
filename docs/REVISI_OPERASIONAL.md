@@ -24,6 +24,14 @@ Kelompok usia adalah 0–<3 bulan, 3–<6 bulan, 6–<12 bulan, 1–<2 tahun, 2�
 
 Workload menampilkan FTE aktual dan detail per order, jadwal penugasan, aktivitas aktual, poin penugasan, serta ringkasan sumber TKDN. Filter workload aktual diisi dengan mengetik. Ketika draf siap cetak, alokasi beban aktif dilepas. Jam yang sudah disetujui dan histori penugasan tetap tersedia. Ringkasan FTE sumber TKDN mengikuti kolom aktual atau estimasi pada workbook. Poin alokasi aktif, pengalaman, dan syarat kompetensi tetap menjadi komponen rekomendasi. Form juga menampilkan FTE aktual bulan berjalan dan akumulasi jumlah pekerjaan.
 
+## Navigasi dan bukti pekerjaan
+
+Struktur tujuh menu mengikuti workbook rencana perbaikan dan penyesuaian yang disepakati. Detail order membuka produk, permohonan SIINas, dokumen, dan riwayat terkait. Kalender personel menampilkan rencana dari order dan Surat Tugas, serta target draf TKDN H+5 bila tanggal dan kalender tersedia. Migrasi aditif `0012` menyimpan lampiran ST dan bukti kompetensi dengan hubungan ke record induk dan pembatasan akses yang sama.
+
+Beban Kerja & FTE memakai jam aktual disetujui. Kartu pegawai menunjukkan persentase kapasitas, akumulasi pekerjaan, dan sisa jam standar. Data Personel menampilkan persentase untuk bulan berjalan. Cuti personel dan FTE rencana berada di luar tampilan kerja yang disepakati.
+
+Pusat Upload Data dan tombol Upload Excel pada menu input berbagi validasi yang sama. Ekspor tahap memuat ID dan versi tahap untuk memperbarui tanggal, target, PIC, atau catatan tanpa membuat tahapan baru. Perubahan status tetap mengikuti workflow melalui aksi tahap. Demo SQLite menerima workbook uji melalui browser, sementara importer workbook sumber tetap memakai dataset utama sesuai pengaturan akses.
+
 ## Master, akses, dan penerapan
 
 Master layanan memakai portofolio, subportofolio, dan jasa. Unit bertipe Cabang atau UP dan mencakup Cabang Semarang, UP Kudus, serta UP Surakarta. Akses akun dapat dibatasi berdasarkan unit, portofolio, dan personel terkait. Tetapkan cakupan sesuai master personel dan order yang sudah diverifikasi. Daftar dan ekspor memakai batas 20.000 record per file.

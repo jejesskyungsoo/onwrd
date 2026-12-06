@@ -9,10 +9,10 @@ from sqlalchemy import String, and_, cast, case, exists, func, literal_column, o
 from . import schema as s
 from .access import visible
 from .actual_workload import actual_work, period
-from .biu import order_number, order_period, progress_state
+from .biu import operational_position, order_number, order_period, progress_state
 from .auth import current_user
 from .biu import biu_portfolio_ids, ledger_included
-from .common import as_json, fail, local_today, log, new_id, one, required_text
+from .common import allowed, as_json, can_access, fail, local_today, log, new_id, one, required_text
 from .db import connection, transaction
 from .personnel import is_order_pic
 from .finance import invoice_amounts
@@ -21,7 +21,6 @@ from .records import criteria, resource_for
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 FINANCIAL = {"admin", "manager", "finance"}
-PORTFOLIO_CHOICES = {code for code, _ in s.PORTFOLIOS}
 DEFAULT_UNIT = "Cabang Semarang"
 
 
@@ -38,13 +37,11 @@ class Scope:
 
 
 def scope(from_date: date | None = Query(None, alias="from"), to_date: date | None = Query(None, alias="to"),
-          portfolio: str | None = None, pic_id: int | None = Query(None, ge=1),
+          portfolio: str | None = Query(None, max_length=12), pic_id: int | None = Query(None, ge=1),
           customer_id: int | None = Query(None, ge=1), status: str | None = None,
           unit: str | None = Query(DEFAULT_UNIT, max_length=120), biu_only: bool = False):
     if from_date and to_date and from_date > to_date:
         fail("Awal periode melebihi akhir periode.")
-    if portfolio and portfolio not in PORTFOLIO_CHOICES:
-        fail("Kode portofolio tidak tersedia.")
     if status and status not in {"baru", "berjalan", "selesai", "batal"}:
         fail("Status order tidak tersedia.")
     return Scope(from_date, to_date, portfolio, pic_id, customer_id, status,
@@ -243,8 +240,8 @@ def financial(conn, sc, basis="official"):
         "growth": (actual_sum - previous) / abs(previous) * 100 if actual_sum is not None and previous else None,
         "profit": actual_sum - cost if cost is not None and actual_sum is not None else None,
         "portfolios": [
-            {"code": k, "amount": portfolio_sum.get(ids[k])}
-            for k, _ in s.PORTFOLIOS if not sc.portfolio or sc.portfolio == k
+            {"code": k, "amount": portfolio_sum.get(ident)}
+            for k, ident in sorted(ids.items()) if not sc.portfolio or sc.portfolio == k
         ],
         "months": [{
             "period": key, "actual": actual_by_month.get(key), "target": targets.get(key), "forecast": forecasts.get(key),
@@ -378,13 +375,51 @@ def workload_summary(conn, sc):
     return result
 
 
+def personnel_report(conn, sc):
+    first, last = period(sc.start, sc.end)
+    return actual_work(conn, first, last, order_filter=order_ids(sc, False))
+
+
+@router.get("/personnel-report")
+def report_personnel(sc: Scope = Depends(scope), conn=Depends(connection), user=Depends(current_user)):
+    allowed(s.RESOURCES["activities"], user)
+    return as_json(personnel_report(conn, sc))
+
+
+def invoice_balance(conn, sc):
+    bill, payment = s.invoice.c, s.payment.c
+    cutoff = min(sc.end or local_today(), local_today())
+    paid = select(payment.invoice_id, func.sum(payment.amount).label("amount")).where(
+        payment.archived.is_(False), payment.paid_on <= cutoff,
+    ).group_by(payment.invoice_id).subquery()
+    return conn.scalar(select(func.sum(bill.amount - func.coalesce(paid.c.amount, 0)))
+                       .select_from(s.invoice.outerjoin(paid, paid.c.invoice_id == bill.id)).where(
+        visible(s.invoice), bill.order_id.in_(order_ids(sc, False)),
+        bill.status == "terbit", bill.issued_on <= cutoff, *dates(bill.issued_on, sc),
+    ))
+
+
 @router.get("/dashboard")
-def dashboard(sc: Scope = Depends(scope), conn=Depends(connection), user=Depends(current_user)):
-    all_financial = user["role"] in FINANCIAL
+def dashboard(sc: Scope = Depends(scope), detail_ops: bool = False, conn=Depends(connection), user=Depends(current_user)):
+    allowed(s.RESOURCES["orders"], user)
+    all_financial = can_access(s.RESOURCES["revenue_actuals"], user) and can_access(s.RESOURCES["revenue_ledger"], user)
     metrics = {
-        "operations": operations(conn, sc, user["role"] in s.RESOURCES["issues"].readers), "workload": None,
+        "operations": operations(conn, sc, can_access(s.RESOURCES["issues"], user)), "workload": None,
     }
-    if user["role"] in s.RESOURCES["activities"].readers:
+    if detail_ops and can_access(s.RESOURCES["project_stages"], user):
+        o, c = s.order.c, s.customer.c
+        active = [*order_terms(sc), progress_state(o) == "aktif"]
+        position = operational_position(o).label("stage")
+        metrics["operations"]["by_stage"] = [dict(row) for row in conn.execute(select(
+            position, func.count().label("count"),
+        ).select_from(s.order).where(*active).group_by("stage").order_by(func.count().desc(), "stage")).mappings()]
+        today = local_today()
+        metrics["operations"]["due_orders"] = [dict(row) for row in conn.execute(select(
+            o.id, order_number(o).label("number"), o.title, o.target_on, c.name.label("customer"),
+        ).select_from(s.order.join(s.customer)).where(
+            *active, o.target_on.between(today, today + timedelta(days=7)),
+        ).order_by(o.target_on, o.id).limit(8)).mappings()]
+    if can_access(s.RESOURCES["activities"], user):
         metrics["workload"] = workload_summary(conn, sc)
         anchor = min(sc.end or local_today(), local_today())
         if not sc.start or sc.start <= anchor:
@@ -397,27 +432,29 @@ def dashboard(sc: Scope = Depends(scope), conn=Depends(connection), user=Depends
                                order_filter=order_ids(sc, False))
             metrics["workload_rank_period"] = {"from": first, "to": last}
             metrics["top_workload"] = [person for person in work["people"] if person["actual_fte"] is not None][:3]
-    if user["role"] in s.RESOURCES["competencies"].readers:
+    if can_access(s.RESOURCES["competencies"], user):
         c = s.competency.c
         today = local_today()
         upcoming, unknown = conn.execute(select(
             func.count().filter(c.expires_on.between(today, today + timedelta(days=30))),
             func.count().filter(c.expires_on.is_(None)),
         ).where(c.archived.is_(False), visible(s.competency))).one()
-        metrics["competency_expiration"] = {"upcoming": upcoming, "unknown": unknown}
+        e = s.employee.c
+        expiring = conn.execute(select(c.id, c.name, c.expires_on, e.name.label("employee")).select_from(
+            s.competency.join(s.employee, e.id == c.employee_id),
+        ).where(
+            c.archived.is_(False), visible(s.competency), e.archived.is_(False), visible(s.employee),
+            c.expires_on.between(today, today + timedelta(days=30)),
+        ).order_by(c.expires_on, c.id).limit(5)).mappings()
+        metrics["competency_expiration"] = {
+            "upcoming": upcoming, "unknown": unknown,
+            "items": [dict(row, remaining_days=(row["expires_on"] - today).days) for row in expiring],
+        }
     if all_financial:
         metrics["financial"] = financial(conn, sc)
-        bill, payment = s.invoice.c, s.payment.c
-        cutoff = min(sc.end or local_today(), local_today())
-        paid = select(payment.invoice_id, func.sum(payment.amount).label("amount")).where(
-            payment.archived.is_(False), payment.paid_on <= cutoff,
-        ).group_by(payment.invoice_id).subquery()
-        metrics["invoice_balance"] = conn.scalar(select(func.sum(bill.amount - func.coalesce(paid.c.amount, 0)))
-            .select_from(s.invoice.outerjoin(paid, paid.c.invoice_id == bill.id)).where(
-                visible(s.invoice), bill.order_id.in_(order_ids(sc, False)),
-                bill.status == "terbit", bill.issued_on <= cutoff, *dates(bill.issued_on, sc),
-            ))
-    if user["role"] in s.RESOURCES["pad"].readers:
+    if can_access(s.RESOURCES["invoices"], user):
+        metrics["invoice_balance"] = invoice_balance(conn, sc)
+    if can_access(s.RESOURCES["pad"], user):
         metrics["pad"] = pad_projection(conn, sc)
     return as_json(metrics)
 

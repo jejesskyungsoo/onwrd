@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { ArrowRight, CalendarDays, ChartColumnIncreasing, ClipboardList, Clock3, Search, UsersRound } from "lucide-react";
+import { ArrowRight, CalendarDays, ChartColumnIncreasing, Clock3, Search, UsersRound } from "lucide-react";
 import { date, link, money, number, query, useRequest } from "./api";
-import { Banner, Dialog, Empty, Field, Loading, Reference, Tag } from "./ui";
+import { Banner, Dialog, Empty, Field, Loading, PersonLoad, Reference, Tag } from "./ui";
 
 export const registrationLabels = {
   draf: "Draf ERP", belum_mulai: "Open ERP, belum mulai", aktif: "Aktif berjalan",
@@ -56,7 +56,10 @@ export function OrderBilling({ billing, orderId, resources }) {
       {billing.claim_on && <span>Klaim sertifikat {date(billing.claim_on)}</span>}</div>
     <dl className="record-detail">
       <div><dt>DP diterima</dt><dd>{money(billing.dp_received)}</dd></div>
+      <div><dt>Pembayaran diterima</dt><dd>{money(billing.payments_received)}</dd></div>
       <div><dt>Sisa kontrak</dt><dd>{money(billing.contract_remaining)}</dd></div>
+      <div><dt>Prognosa PAD</dt><dd>{money(billing.pad_forecast)}</dd></div>
+      {billing.proforma_on && <div><dt>Proforma</dt><dd>{date(billing.proforma_on)} · {number(billing.proforma_age_days)} hari</dd></div>}
       <div><dt>Saldo piutang</dt><dd>{money(billing.receivable)}</dd></div>
       <div><dt>Saldo klaim TKDN</dt><dd>{money(billing.tkdn_claim)}</dd></div>
       <div><dt>Umur invoice</dt><dd>{billing.invoice_age_days == null ? "—" : billing.invoice_age_days + " hari · " + billing.aging_bucket}</dd></div>
@@ -66,11 +69,12 @@ export function OrderBilling({ billing, orderId, resources }) {
       <tbody>{billing.pads.map(pad => <tr key={pad.id}>
         <td><a className="text-link" href={link("pad", { tab: "pad", id: pad.id })}>{pad.reference}</a></td>
         <td>{date(pad.issued_on)}</td><td>{pad.age_days == null ? "—" : pad.age_days + " hari · " + pad.aging_bucket}</td>
-        <td>{pad.review_required ? "Tinjau Finance · 6 bulan" : "—"}</td>
+        <td>{pad.review_required ? <Tag value="PAD perlu ditinjau" /> :
+          pad.days_to_review != null ? number(pad.days_to_review) + " hari menuju 6 bulan" : "—"}</td>
       </tr>)}</tbody>
     </table></div>}
     <div className="button-row">
-      {resources.pad && <a className="button secondary" href={link("pad", { tab: "pad", f_order_id: orderId })}>
+      {resources.pad && <a className="button secondary" href={link("order-finance", { tab: "pad", f_order_id: orderId })}>
         {resources.pad.writable ? "Edit PAD" : "Lihat PAD"}</a>}
       {resources.invoices && <a className="button secondary" href={link("invoices", { tab: "invoices", f_order_id: orderId })}>
         {resources.invoices.writable ? "Edit tagihan dan pembayaran" : "Lihat tagihan dan pembayaran"}</a>}
@@ -87,10 +91,13 @@ function PeriodFilters({ draft, setDraft, apply, schedule = false }) {
       <Field label="Sampai"><input type="date" value={draft.to || ""} onChange={e => update("to", e.target.value)} /></Field>
       {schedule ? <Field label="Personel"><Reference resource="assignments" field="employee_id"
         ariaLabel="Cari personel jadwal" value={draft.person} onChange={value => update("person", value)} /></Field> :
-        <>
-          <Field label="Nama personel"><input type="search" value={draft.q || ""} maxLength={120}
-            placeholder="Ketik nama pegawai" onChange={e => update("q", e.target.value)} /></Field>
-          {[
+        <Field label="Nama personel"><input type="search" value={draft.q || ""} maxLength={120}
+          placeholder="Ketik nama pegawai" onChange={e => update("q", e.target.value)} /></Field>}
+    </div>
+    {!schedule && <details className="advanced-workload" open={["unit_name", "portfolio_code", "status"].some(field => draft[field]) || undefined}>
+      <summary>Filter lanjutan</summary>
+      <div className="field-grid personnel-filters">
+        {[
             ["unit_name", "Unit", "Mis. UP Kudus"],
             ["portfolio_code", "Portofolio", "Mis. PIK"],
             ["service_name", "Layanan", "Ketik nama layanan"],
@@ -99,11 +106,11 @@ function PeriodFilters({ draft, setDraft, apply, schedule = false }) {
             ["status", "Status", "Baru, berjalan, selesai, atau batal"],
           ].map(([field, label, placeholder]) => <Field key={field} label={label}>
             <input type="search" value={draft[field] || ""} placeholder={placeholder}
-              maxLength={field === "portfolio_code" ? 4 : field === "status" ? 30 : 120}
+              maxLength={field === "portfolio_code" ? 12 : field === "status" ? 30 : 120}
               onChange={e => update(field, e.target.value)} />
           </Field>)}
-        </>}
-    </div>
+      </div>
+    </details>}
     <button className="button primary" type="submit"><Search size={16} /> Terapkan</button>
   </form>;
 }
@@ -114,6 +121,8 @@ export function ActualWorkload({ initial = {}, revision = 0 }) {
   }));
   const [filters, setFilters] = useState(draft);
   const [person, setPerson] = useState(initial.person || "");
+  const [offset, setOffset] = useState(0);
+  const pageSize = 12;
   const list = useRequest("/personnel/actual-workload" + query(filters), revision);
   const detail = useRequest(person ? "/personnel/actual-workload" + query({ ...filters, person }) : null, revision);
   const results = list.data?.people || [];
@@ -124,17 +133,17 @@ export function ActualWorkload({ initial = {}, revision = 0 }) {
   const chartRows = recorded.filter(row => row.actual_fte !== null).slice(0, 8);
   const maxFte = Math.max(1, ...chartRows.map(row => Number(row.actual_fte)));
   return <div className="page-stack">
-    <PeriodFilters draft={draft} setDraft={setDraft} apply={values => { setFilters(values); setPerson(""); }} />
+    <PeriodFilters draft={draft} setDraft={setDraft} apply={values => { setFilters(values); setPerson(""); setOffset(0); }} />
     {list.error ? <Banner tone="error">{list.error}</Banner> : !list.data ? <Loading /> : <>
       <div className="stats-grid">
         {[
-          [UsersRound, "Personel dengan pekerjaan", active.length],
-          [Clock3, "Jam aktual disetujui", totalHours],
-          [CalendarDays, "Hari kerja dalam periode", list.data.workdays],
+          [UsersRound, "Personel dengan pekerjaan", active.length, "blue"],
+          [Clock3, "Jam aktual disetujui", totalHours, "purple"],
+          [CalendarDays, "Hari kerja dalam periode", list.data.workdays, "blue"],
           [ChartColumnIncreasing, "FTE aktual tim", totalHours !== null && list.data.standard_hours
-            ? totalHours / list.data.standard_hours : null],
-        ].map(([Icon, label, value]) => <div className="card stat" key={label}>
-          <div className="stat-top"><span>{label}</span><i className="metric-icon metric-teal"><Icon size={18} /></i></div>
+            ? totalHours / list.data.standard_hours : null, "teal"],
+        ].map(([Icon, label, value, tone]) => <div className="card stat" data-tone={tone} key={label}>
+          <div className="stat-top"><span>{label}</span><i className="metric-icon"><Icon size={18} /></i></div>
           <strong className="stat-value">{number(value)}</strong>
           <span className="stat-foot">{date(list.data.from)} – {date(list.data.to)}</span>
         </div>)}
@@ -150,19 +159,40 @@ export function ActualWorkload({ initial = {}, revision = 0 }) {
           </button></li>)}
         </ul>
       </section>}
-      <section className="card table-card">
-        <div className="table-title"><div><h2>FTE aktual dan pekerjaan personel</h2>
-          <span>Jam aktual ÷ {number(list.data.standard_hours)} jam standar per personel</span></div></div>
+      <section className="stack">
+        <div className="section-heading"><div><h2>FTE aktual dan pekerjaan personel</h2>
+          <p className="muted">{number(list.data.standard_hours)} jam standar per personel · {date(list.data.from)} – {date(list.data.to)}</p></div></div>
         {!results.length ? <Empty title="Personel tidak ditemukan" /> :
-          <div className="table-scroll"><table className="data-table">
-            <thead><tr>{["Personel", "Jumlah pekerjaan", "Jam aktual", "FTE aktual", "Kelengkapan jam"].map(label => <th key={label}>{label}</th>)}</tr></thead>
-            <tbody>{results.map(row => <tr key={row.id} className={String(row.id) === String(person) ? "selected-workload" : ""}>
-              <td><button className="text-link" type="button" onClick={() => setPerson(row.id)}>{row.name}</button></td>
-              <td>{number(row.order_count)}</td><td>{number(row.actual_hours)}</td>
-              <td><strong>{number(row.actual_fte)}</strong></td>
-              <td>{row.incomplete_orders ? row.incomplete_orders + " pekerjaan · jam belum lengkap" : row.order_count ? "Lengkap" : "—"}</td>
-            </tr>)}</tbody>
-          </table></div>}
+          <div className="person-cards">
+            {results.slice(offset, offset + pageSize).map(row => {
+              const remaining = row.actual_hours == null || list.data.standard_hours == null ? null :
+                Math.max(0, Number(list.data.standard_hours) - Number(row.actual_hours));
+              return <article className="card person-card" key={row.id}>
+                <div className="person-card-head">
+                  <span className="person-initials" aria-hidden="true">{row.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase()}</span>
+                  <div><h3>{row.name}</h3><small>{row.incomplete_orders ? number(row.incomplete_orders) + " pekerjaan dengan jam belum lengkap" :
+                    row.order_count ? "Jam aktual tercatat" : "Belum ada pekerjaan tercatat"}</small></div>
+                </div>
+                <PersonLoad ratio={row.actual_fte} />
+                <dl className="person-metrics">
+                  <div><dt>Pekerjaan</dt><dd>{number(row.order_count)}</dd></div>
+                  <div><dt>Jam aktual</dt><dd>{number(row.actual_hours)}</dd></div>
+                  <div className="person-metric-fte"><dt>FTE aktual</dt><dd>{number(row.actual_fte)}</dd></div>
+                  <div><dt>Sisa jam</dt><dd>{number(remaining)}</dd></div>
+                </dl>
+                <button className="text-link" type="button" aria-label={"Rincian pekerjaan " + row.name} onClick={() => setPerson(row.id)}>
+                  Lihat rincian pekerjaan <ArrowRight size={15} />
+                </button>
+              </article>;
+            })}
+          </div>}
+        {results.length > pageSize && <div className="table-footer">
+          <span>{number(offset + 1)}–{number(Math.min(offset + pageSize, results.length))} dari {number(results.length)} personel</span>
+          <div className="button-row">
+            <button className="button secondary" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Sebelumnya</button>
+            <button className="button secondary" disabled={offset + pageSize >= results.length} onClick={() => setOffset(offset + pageSize)}>Berikutnya</button>
+          </div>
+        </div>}
       </section>
     </>}
     {person && <Dialog title={"Pekerjaan " + (selected?.name || "personel")}
@@ -181,21 +211,79 @@ export function ActualWorkload({ initial = {}, revision = 0 }) {
   </div>;
 }
 
+const dayLabel = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "long", timeZone: "UTC" });
+const monthLabel = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric", timeZone: "UTC" });
+const weekdayNames = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
+const oneDay = 86400000;
+const utcDay = value => new Date(value + "T00:00:00Z");
+const isoDay = value => value.toISOString().slice(0, 10);
+
+function CalendarEvent({ row }) {
+  return <a href={link("orders", { id: row.order_id })} className="calendar-event"
+    style={{ "--person-hue": row.employee_id * 137.508 % 360 }} title={row.name + " · " + row.order_number + " · " + row.kind}>
+    <strong>{row.name}</strong><small>{row.kind} · {row.order_number}</small>
+  </a>;
+}
+
+function WorkCalendar({ from, to, events }) {
+  const days = [];
+  for (let day = utcDay(from); isoDay(day) <= to; day = new Date(day.getTime() + oneDay)) days.push(day);
+  const months = new Map();
+  for (const day of days) {
+    const key = isoDay(day).slice(0, 7);
+    if (!months.has(key)) months.set(key, []);
+    months.get(key).push(day);
+  }
+  const indexed = new Map(days.map(day => [isoDay(day), []]));
+  for (const row of events) {
+    const first = row.start_on < from ? from : row.start_on;
+    const last = row.end_on > to ? to : row.end_on;
+    for (let day = utcDay(first); isoDay(day) <= last; day = new Date(day.getTime() + oneDay)) {
+      indexed.get(isoDay(day)).push(row);
+    }
+  }
+  return <div className="calendar-scroll">
+    {[...months.entries()].map(([key, monthDays]) => <section className="calendar-month" key={key}>
+      <h3>{monthLabel.format(monthDays[0])}</h3>
+      <div className="calendar-grid">
+        {weekdayNames.map(name => <div className="calendar-weekday" key={name}>{name}</div>)}
+        {monthDays.map((day, index) => {
+          const id = isoDay(day);
+          const rows = indexed.get(id);
+          return <div className="calendar-day" key={id} style={index === 0 ? { gridColumnStart: (day.getUTCDay() + 6) % 7 + 1 } : undefined}>
+            <time dateTime={id} aria-label={dayLabel.format(day)}>{day.getUTCDate()}</time>
+            {rows.slice(0, 3).map((row, idx) => <CalendarEvent key={row.kind + "-" + row.order_id + "-" + idx} row={row} />)}
+            {rows.length > 3 && <details><summary>{number(rows.length - 3)} jadwal lainnya</summary>
+              {rows.slice(3).map((row, idx) => <CalendarEvent key={row.kind + "-" + row.order_id + "-" + idx} row={row} />)}</details>}
+          </div>;
+        })}
+      </div>
+    </section>)}
+  </div>;
+}
+
 export function PersonnelSchedule({ initialPerson }) {
   const [draft, setDraft] = useState({ person: initialPerson || "" });
   const [filters, setFilters] = useState(draft);
+  const [view, setView] = useState("calendar");
   const { data, error, loading } = useRequest("/personnel/schedule" + query(filters));
   return <div className="page-stack">
     <PeriodFilters draft={draft} setDraft={setDraft} apply={setFilters} schedule />
     <section className="card table-card">
       <div className="table-title"><div><h2>Jadwal personel</h2>
-        {data && <span>{date(data.from)} – {date(data.to)}</span>}</div></div>
+        {data && <span>{date(data.from)} – {date(data.to)}</span>}</div>
+        <div className="view-switch" aria-label="Tampilan jadwal">
+          <button type="button" aria-pressed={view === "calendar"} onClick={() => setView("calendar")}>Kalender</button>
+          <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>Daftar</button>
+        </div>
+      </div>
       {error ? <Banner tone="error">{error}</Banner> : loading && !data ? <Loading /> :
         !data?.events.length ? <Empty title="Belum ada jadwal pada periode" /> :
+          view === "calendar" ? <WorkCalendar {...data} /> :
           <div className="table-scroll"><table className="data-table">
             <thead><tr><th>Personel</th><th>Jadwal</th><th>Order</th><th>Peran</th><th>Mulai</th><th>Sampai</th></tr></thead>
-            <tbody>{data.events.map((row, index) => <tr key={row.kind + "-" + (row.id || index)}>
-              <td><span className={"person-dot person-color-" + row.employee_id % 6} />{row.name}</td>
+            <tbody>{data.events.map((row, index) => <tr key={row.kind + "-" + index}>
+              <td><span className="calendar-person-dot" style={{ "--person-hue": row.employee_id * 137.508 % 360 }} />{row.name}</td>
               <td>{row.kind}</td><td><a className="text-link" href={link("orders", { id: row.order_id })}>
                 {row.order_number}<ArrowRight size={13} /></a></td>
               <td>{row.role}</td><td>{date(row.start_on)}</td><td>{date(row.end_on)}</td>

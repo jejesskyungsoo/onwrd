@@ -1,5 +1,7 @@
 from datetime import timedelta
 
+import re
+
 from sqlalchemy import func, or_, select, update
 
 from . import schema as s
@@ -65,7 +67,132 @@ def require_draft_workflow(conn, workflow_id):
 
 
 def validate_ops(conn, table, r, old):
-    if table is order:
+    if table is s.portfolio:
+        if old and old["code"] != r["code"]:
+            fail("Kode portofolio yang sudah tercatat bersifat tetap.", 409)
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{0,11}", r["code"]):
+            fail("Gunakan 1–12 karakter huruf kapital, angka, tanda hubung, atau garis bawah untuk kode portofolio.")
+    elif table is s.customer_site:
+        lat, lon = r.get("latitude"), r.get("longitude")
+        if (lat is None) != (lon is None) or (lat is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180)):
+            fail("Masukkan pasangan lintang dan bujur yang valid.")
+        if r["geo_status"] == "tervalidasi" and (lat is None or not r.get("source_ref")):
+            fail("Koordinat tervalidasi memerlukan lintang, bujur, dan referensi.")
+        if old and old["customer_id"] != r["customer_id"]:
+            fail("Pelanggan pada site yang sudah tercatat bersifat tetap.", 409)
+    elif table is s.role_policy:
+        if r["resource_name"] not in s.RESOURCES:
+            fail("Nama resource tidak ditemukan pada katalog API.")
+    elif table is s.intelligence_setting:
+        if not 0 <= r["value"] <= 1000:
+            fail("Gunakan nilai ambang 0–1.000.")
+    elif table is s.action_item:
+        if r["status"] == "selesai" and not r.get("resolution"):
+            fail("Catat penyelesaian sebelum menutup tindakan.")
+    elif table is s.project_cost:
+        if r["status"] == "divalidasi" and not r.get("source_ref"):
+            fail("Biaya tervalidasi memerlukan referensi transaksi.")
+        if old and old["status"] == "divalidasi":
+            fail("Koreksi biaya tervalidasi dicatat sebagai transaksi penyesuaian.", 409)
+    elif table is s.project_cost_review:
+        if r["month"].day != 1:
+            fail("Gunakan tanggal pertama bulan biaya.")
+        if (r["direct_complete"] or r["operating_complete"]) and not r.get("source_ref"):
+            fail("Sertakan bukti kelengkapan biaya.")
+    elif table is s.backlog_recognition:
+        ordered_dates(r, "from_on", "to_on", "pengakuan backlog")
+        if not 0 < r["portion"] <= 100:
+            fail("Bagian backlog harus lebih dari 0 sampai 100 persen.")
+        if not one(conn, order, r["order_id"])["erp_no"]:
+            fail("Asumsi backlog memerlukan order ERP.")
+        if r["status"] == "divalidasi" and not r.get("source_ref"):
+            fail("Sertakan acuan Finance untuk asumsi tervalidasi.")
+    elif table is s.forecast_scenario:
+        if not 0 <= r["backlog_factor"] <= 1 or not 0 <= r["pipeline_factor"] <= 2:
+            fail("Gunakan faktor backlog 0–1 dan faktor pipeline 0–2.")
+    elif table is s.service_eligibility:
+        weights = [r[key] for key in s.SCORE_WEIGHTS]
+        if any(value < 0 for value in weights) or sum(weights) != 100:
+            fail("Total bobot eligibility harus 100 dengan nilai nonnegatif.")
+        if r["decision"] == "layak" and not r.get("authorization_ref"):
+            fail("Referensi kewenangan diperlukan untuk menandai jasa layak.")
+    elif table is s.customer_service_review:
+        customer = one(conn, s.customer, r["customer_id"])
+        rule = one(conn, s.service_eligibility, r["rule_id"])
+        if r.get("estimated_value") is not None and r["estimated_value"] < 0:
+            fail("Nilai peluang harus nonnegatif.")
+        if r["status"] in {"layak_potensial", "terkualifikasi"} and (
+            customer["sector_id"] != rule["sector_id"] or rule["decision"] != "layak"
+            or not rule["authorization_ref"] or not r["conflict_cleared"] or not r.get("evidence")
+        ):
+            fail("Kelayakan memerlukan sektor cocok, bukti kewenangan, review konflik, dan referensi.")
+        if r["status"] == "terkualifikasi" and not (r["need_confirmed"] and r["resources_confirmed"]):
+            fail("Konfirmasi kebutuhan dan kesiapan sumber daya sebelum kualifikasi.")
+    elif table is s.expiry_rule:
+        if not 0 <= r["days"] <= 730:
+            fail("Ambang expiry harus berada pada rentang 0–730 hari.")
+    elif table is s.customer_identity_review:
+        if r["customer_id"] >= r["candidate_id"]:
+            fail("Pilih dua ID pelanggan berbeda dan urutkan ID terkecil terlebih dahulu.")
+    elif table is s.prospect:
+        ordered_dates(r, "execution_from", "execution_to", "pelaksanaan peluang")
+        ordered_dates(r, "recognition_from", "recognition_to", "pengakuan pendapatan peluang")
+        if r.get("site_id") and one(conn, s.customer_site, r["site_id"])["customer_id"] != r["customer_id"]:
+            fail("Site peluang harus berasal dari pelanggan yang dipilih.")
+        if r.get("source_kind") == "renewal":
+            if not r.get("certificate_id") or not 1 <= (r.get("renewal_cycle") or 0) <= 100:
+                fail("Peluang renewal memerlukan sertifikat dan nomor siklus yang valid.")
+            cert = one(conn, certificate, r["certificate_id"])
+            cert_order = one(conn, order, cert["order_id"] or one(conn, product, cert["product_id"])["order_id"])
+            if (cert["result_type"] != "sertifikat" or not cert["expires_on"] or
+                    cert_order["customer_id"] != r["customer_id"] or cert_order["service_id"] != r["service_id"]):
+                fail("Sertifikat renewal harus memiliki masa berlaku untuk pelanggan dan jasa yang sesuai.")
+        elif r.get("certificate_id") or r.get("renewal_cycle"):
+            fail("Sertifikat dan siklus hanya digunakan untuk peluang renewal.")
+        if r.get("renewed_certificate_id"):
+            newer = one(conn, certificate, r["renewed_certificate_id"])
+            new_id = newer["order_id"] or one(conn, product, newer["product_id"])["order_id"]
+            if (not r.get("certificate_id") or r.get("converted_order_id") != new_id
+                    or newer["previous_id"] != r["certificate_id"] or not one(conn, order, new_id)["erp_no"]):
+                fail("Sertifikat pengganti harus terbit dari order ERP hasil konversi dan terhubung dengan sertifikat lama.")
+    elif table is s.training:
+        ordered_dates(r, "start_on", "end_on", "pelatihan")
+        if r["status"] == "selesai" and (not r.get("end_on") or r["end_on"] > local_today()):
+            fail("Pelatihan selesai memerlukan tanggal selesai aktual.")
+    elif table is s.workload_estimate:
+        ordered_dates(r, "start_on", "end_on", "estimasi aktivitas")
+        if r["person_hours"] <= 0 or (r.get("elapsed_days") is not None and r["elapsed_days"] < 0):
+            fail("Kebutuhan jam harus positif dan durasi kalender tidak boleh negatif.")
+        if not (r.get("assumption") or r.get("source_ref")):
+            fail("Catat dasar estimasi atau referensi histori.")
+        if old:
+            allocation = s.workload_allocation.c
+            used, first, last = conn.execute(select(
+                func.sum(allocation.hours), func.min(allocation.work_day), func.max(allocation.work_day),
+            ).where(allocation.estimate_id == old["id"], allocation.archived.is_(False))).one()
+            if used and (r["person_hours"] < used or r["start_on"] > first or r["end_on"] < last or r["order_id"] != old["order_id"]):
+                fail("Sesuaikan alokasi personel sebelum mengubah lingkup estimasi.", 409)
+    elif table is s.workload_allocation:
+        if old and r["estimate_id"] != old["estimate_id"]:
+            fail("Estimasi pada alokasi tersimpan bersifat tetap.", 409)
+        estimate = one(conn, s.workload_estimate, r["estimate_id"], lock=True)
+        st = one(conn, assignment, r["assignment_id"])
+        if st["order_id"] != estimate["order_id"]:
+            fail("Penugasan dan estimasi harus berasal dari order yang sama.")
+        if not max(st["start_on"], estimate["start_on"]) <= r["work_day"] <= min(st["end_on"], estimate["end_on"]):
+            fail("Hari alokasi harus berada pada periode estimasi dan ST.")
+        a = s.workload_allocation.c
+        terms = [a.estimate_id == estimate["id"], a.archived.is_(False)]
+        if old:
+            terms.append(a.id != old["id"])
+        used = conn.scalar(select(func.sum(a.hours)).where(*terms)) or 0
+        if used + r["hours"] > estimate["person_hours"]:
+            fail("Jam alokasi melebihi kebutuhan aktivitas.", 409)
+    elif table is order:
+        if r.get("site_id"):
+            site = one(conn, s.customer_site, r["site_id"])
+            if site["customer_id"] != r["customer_id"] or (site["unit_id"] and r.get("unit_id") and site["unit_id"] != r["unit_id"]):
+                fail("Site harus berasal dari pelanggan dan unit order yang sesuai.")
         current_service = one(conn, service, r["service_id"], lock=True)
         if r["portfolio_id"] != current_service["portfolio_id"]:
             fail("Layanan harus termasuk dalam portofolio order.")
@@ -161,6 +288,14 @@ def validate_ops(conn, table, r, old):
             parent = one(conn, order, r.get("order_id") or product_order)
             if r.get("result_type") == "sertifikat" and not product_order and one(conn, service, parent["service_id"])["code"] == TKDN_SERVICE:
                 fail("Pilih produk untuk sertifikat TKDN.")
+            ordered_dates(r, "issued_on", "revoked_on", "pencabutan sertifikat")
+            if r.get("revoked_on") and (not r.get("revocation_reason") or r["revoked_on"] > local_today()):
+                fail("Catat bukti pencabutan dan tanggal aktualnya.")
+            if r.get("previous_id"):
+                previous = one(conn, certificate, r["previous_id"])
+                prev_order_id = previous["order_id"] or one(conn, product, previous["product_id"])["order_id"]
+                if previous["issued_on"] >= r["issued_on"] or one(conn, order, prev_order_id)["customer_id"] != parent["customer_id"]:
+                    fail("Sertifikat sebelumnya harus lebih lama dan berasal dari pelanggan yang sama.")
             if (r.get("validity") == "berlaku_sampai") != bool(r.get("expires_on")):
                 fail("Tanggal berlaku sampai wajib diisi hanya untuk masa berlaku bertanggal.")
     elif table is workflow:

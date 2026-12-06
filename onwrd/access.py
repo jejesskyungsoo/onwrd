@@ -61,7 +61,21 @@ def child_links(column, parent, user):
 
 
 def visible(table, user=None):
-    user = restriction(user)
+    from .common import can_access, policy_allows
+
+    principal = actor.get() if user is None else user
+    resource = s.RESOURCES.get(table.name)
+    if principal and resource and not policy_allows(resource, principal):
+        return false()
+    if table is s.action_item:
+        if principal is None:
+            return true()
+        c = table.c
+        parents = (s.order, s.certificate, s.employee, s.competency, s.prospect, s.invoice, s.revenue_target, s.ledger)
+        allowed_entities = [and_(c.entity == parent.name, child_links(c.entity_id, parent, principal))
+                            for parent in parents if can_access(s.RESOURCES[parent.name], principal)]
+        return or_(*allowed_entities) if allowed_entities else false()
+    user = restriction(principal)
     if not user:
         return true()
     c = table.c
@@ -88,8 +102,24 @@ def visible(table, user=None):
         o = s.order.alias("accessible_customers").c
         linked = exists(select(o.id).where(o.customer_id == c.id, order_access(o, user)))
         return or_(linked, c.unit_id == unit) if unit and not (personal or port) else linked
-    if table is s.contact:
+    if table in (s.contact, s.customer_site):
+        customer = child_links(c.customer_id, s.customer, user)
+        return and_(customer, or_(c.unit_id.is_(None), c.unit_id == unit)) if table is s.customer_site and unit else customer
+    if table in (s.sector, s.expiry_rule, s.forecast_scenario):
+        return true()
+    if table is s.forecast_snapshot:
+        return and_(*([c.scope_unit_id == unit] if unit else []), *([c.scope_portfolio_id == port] if port else []),
+                    *([c.user_id == user["id"]] if personal else []))
+    if table is s.account_plan:
         return child_links(c.customer_id, s.customer, user)
+    if table is s.service_eligibility:
+        return child_links(c.service_id, s.service, user)
+    if table is s.customer_service_review:
+        return and_(child_links(c.customer_id, s.customer, user), child_links(c.rule_id, s.service_eligibility, user))
+    if table is s.customer_identity_review:
+        return and_(child_links(c.customer_id, s.customer, user), child_links(c.candidate_id, s.customer, user))
+    if table is s.workload_allocation:
+        return and_(child_links(c.estimate_id, s.workload_estimate, user), child_links(c.assignment_id, s.assignment, user))
     if table is s.ledger:
         from .biu import ledger_order_match
 

@@ -8,7 +8,7 @@ from sqlalchemy import delete, func, select
 
 from . import schema as s
 from .auth import current_user
-from .common import as_json, fail, local_today, log, new_id, one, parse_field, required_text, serialize
+from .common import as_json, fail, local_today, log, new_id, one, parse_field, required_text, serialize, policy_allows
 from .config import settings
 from .db import connection, transaction
 from .finance import invoice_amounts
@@ -145,8 +145,16 @@ def dispatch(conn, table, row, action, body, reason, actor):
         if row["status"] != "menang" or row["converted_order_id"]:
             fail("Prospek harus berstatus menang dan belum pernah dikonversi.", 409)
         service = one(conn, s.service, row["service_id"])
+        erp = parse_field(s.f("erp_no", "Nomor order ERP"), body.get("erp_no"))
+        if erp:
+            existing = conn.scalar(select(s.order.c.id).where(s.order.c.erp_no == erp))
+            if existing:
+                linked = one(conn, s.order, existing, lock=True)
+                if linked["customer_id"] != row["customer_id"] or linked["service_id"] != row["service_id"]:
+                    fail("Order ERP sudah terdaftar pada pelanggan atau jasa yang berbeda.", 409)
+                return {"converted_order_id": existing}, True
         created = create(conn, s.RESOURCES["orders"], {
-            "erp_no": body.get("erp_no") or None,
+            "erp_no": erp, "site_id": row["site_id"],
             "customer_id": row["customer_id"], "service_id": row["service_id"],
             "portfolio_id": service["portfolio_id"], "pic_id": row["pic_id"], "title": row["title"],
             "contract_value": row["amount"], "received_on": body.get("received_on"),
@@ -162,7 +170,7 @@ def record_action(name: str, record_id: int, action: str, body: dict = Body(), u
     roles = PERMISSIONS.get(name, {}).get(action)
     if roles is None:
         fail("Aksi tidak ditemukan.", 404)
-    if user["role"] not in roles:
+    if user["role"] not in roles or not policy_allows(r, user, True):
         fail("Peran Anda tidak dapat menjalankan aksi ini.", 403)
     reason = required_text(body.get("reason"), "Referensi persetujuan" if action == "publish" else "Alasan", 1000) if body.get("reason") or action in REASON_ACTIONS else None
     actor = user["username"]
@@ -262,6 +270,55 @@ def download_certificate(file_id: int, conn=Depends(connection), user=Depends(cu
     })
 
 
+def supporting_parent(name, user, write=False):
+    foreign_keys = {"assignments": "assignment_id", "competencies": "competency_id"}
+    if name not in foreign_keys:
+        fail("Jenis lampiran tidak tersedia.", 404)
+    return resource_for(name, user, write).table, s.supporting_file.c[foreign_keys[name]]
+
+
+@router.get("/supporting-files/{name}/{record_id}")
+def list_supporting_files(name: str, record_id: int, conn=Depends(connection), user=Depends(current_user)):
+    parent, parent_key = supporting_parent(name, user)
+    one(conn, parent, record_id)
+    file = s.supporting_file.c
+    rows = conn.execute(select(file.id, file.filename, file.size, file.created_at).where(
+        parent_key == record_id,
+    ).order_by(file.id.desc())).mappings()
+    return as_json([dict(row) for row in rows])
+
+
+@router.post("/supporting-files/{name}/{record_id}", status_code=201)
+def upload_supporting_file(name: str, record_id: int, version: int, file: UploadFile = File(), user=Depends(current_user)):
+    parent, parent_key = supporting_parent(name, user, write=True)
+    filename, content = attachment_contents(file)
+    with transaction() as conn:
+        row = one(conn, parent, record_id, lock=True)
+        check_version(row, {"version": version})
+        file_id = new_id(conn, s.supporting_file, {
+            parent_key.name: record_id, "filename": filename, "content": content,
+            "size": len(content), "sha256": hashlib.sha256(content).hexdigest(),
+        })
+        updated = update_row(conn, parent, row, {})
+        log(conn, user["username"], "upload", name, record_id, detail={"attachment_id": file_id})
+        return {"id": file_id, "version": updated["version"]}
+
+
+@router.get("/supporting-files/{name}/{record_id}/{file_id}/download")
+def download_supporting_file(name: str, record_id: int, file_id: int, conn=Depends(connection), user=Depends(current_user)):
+    parent, parent_key = supporting_parent(name, user)
+    one(conn, parent, record_id)
+    file = s.supporting_file.c
+    row = conn.execute(select(file.filename, file.content).where(
+        file.id == file_id, parent_key == record_id,
+    )).one_or_none()
+    if row is None:
+        fail("Lampiran tidak ditemukan pada record ini.", 404)
+    return Response(row.content, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row.filename, safe=""),
+    })
+
+
 @router.post("/demo/reset")
 def reset_demo(body: dict = Body(), user=Depends(current_user)):
     if user["role"] != "admin":
@@ -270,7 +327,10 @@ def reset_demo(body: dict = Body(), user=Depends(current_user)):
         fail("Reset hanya tersedia pada database demo terpisah.", 409)
     if body.get("confirmation") != "RESET DEMO":
         fail("Ketik RESET DEMO untuk mengonfirmasi reset.")
-    preserve = {"portfolios", "org_units", "users", "sessions", "login_limits", "audit_events", "workload_policy"}
+    preserve = {
+        "portfolios", "org_units", "users", "sessions", "login_limits", "audit_events", "workload_policy",
+        "expiry_rules", "forecast_scenarios", "intelligence_settings", "role_policies",
+    }
     with transaction() as conn:
         for table in reversed(s.metadata.sorted_tables):
             if table.name == "users":

@@ -13,7 +13,7 @@ from sqlalchemy import delete, select, update
 from .common import fail, log, required_text
 from .config import settings
 from .db import connection, transaction
-from .schema import ROLE_KEYS, login_limits, sessions, users, utcnow
+from .schema import ROLE_KEYS, login_limits, role_policy, sessions, users, utcnow
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 HASHER = PasswordHasher(time_cost=2, memory_cost=32768, parallelism=2, type=Type.ID)
@@ -79,7 +79,13 @@ def authenticated_user(request: Request, conn=Depends(connection)):
     ).mappings().first()
     if not row:
         fail("Sesi berakhir. Masuk kembali.", 401)
-    return user_info(row)
+    account = user_info(row)
+    if row["role"] != "admin":
+        p = role_policy.c
+        account["role_policy"] = {entry["resource_name"]: dict(entry) for entry in conn.execute(select(
+            p.resource_name, p.deny_read, p.deny_write,
+        ).where(p.role == row["role"], p.archived.is_(False))).mappings()}
+    return account
 
 
 async def current_user(user=Depends(authenticated_user)):
@@ -137,7 +143,7 @@ def login(body: Credentials, response: Response, request: Request):
 
 @router.get("/me")
 def me(user=Depends(current_user)):
-    return user
+    return user_info(user)
 
 
 @router.post("/logout", status_code=204)

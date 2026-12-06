@@ -1,6 +1,18 @@
-# ONWRD
+# ONWRD · Business Continuity & Operational Intelligence
 
-ONWRD menghubungkan order, proses pekerjaan, penugasan, dan pendapatan untuk Bidang Inspeksi Umum PT SUCOFINDO Cabang Semarang. Portofolio yang tersedia adalah PIK, LSI, KSP, Batu Bara, dan Mineral. TKDN menjadi referensi awal pada PIK.
+ONWRD menghubungkan order, pekerjaan, personel, lifecycle pelanggan, pipeline dan keuangan untuk Bidang Inspeksi Umum PT SUCOFINDO Cabang Semarang. Master memuat PIK, LSI, KSP, Batu Bara dan Mineral serta mendukung penambahan portofolio. TKDN termasuk hierarki jasa.
+
+## Evaluasi transformasi dengan CMD
+
+Jalankan dari root ONWRD yang sudah memakai `.venv` dan dependensi npm.
+
+```bat
+start-intelligence-demo.cmd
+```
+
+Buka [ONWRD Demo](http://127.0.0.1:8022/) dan masuk sebagai `admin-demo-intel`. Kata sandi awal dibuat pada `.local/intelligence-demo-login.txt`. Database `.local/intelligence-demo.sqlite` berisi contoh berlabel DEMO. Launcher memakai build React dan FastAPI pada origin yang sama. Hentikan melalui Ctrl+C.
+
+Panduan lengkap tersedia di [Navigasi](docs/05_APPLICATION_NAVIGATION.md), [Formula](docs/09_FORMULA_REGISTER.md), [Hasil uji](docs/12_TEST_CASES_AND_RESULTS.md), [Panduan pengguna](docs/14_USER_GUIDE.md) dan [Deployment](docs/15_DEPLOYMENT_GUIDE.md).
 
 ## Menjalankan pada Windows
 
@@ -36,7 +48,7 @@ Dengan **DATABASE_URL** telah dimuat atau diatur di PowerShell, impor dataset te
 .\.venv\Scripts\python.exe -X utf8 -m onwrd.cli import-sources --dataset revenue
 ~~~
 
-Impor resmi mencatat hash dan ringkasan validasi per file. Workbook dengan byte identik aman dijalankan ulang. Pergantian versi file resmi meminta rekonsiliasi terlebih dahulu agar transaksi koreksi dan kandidat duplikasi tidak menumpuk. Urutan impor pada dataset lengkap adalah pendapatan, kebutuhan fitur, workflow, kompetensi, lalu workload. Impor aktual melalui browser mendukung order, produk, dan target RKAP dengan template, pilihan sheet, pemetaan kolom, preview, serta apply atomik. Gunakan ID ONWRD untuk kolom yang merujuk tabel lain.
+Impor resmi mencatat hash dan ringkasan validasi per file. Workbook dengan byte identik aman dijalankan ulang. Pergantian versi file resmi meminta rekonsiliasi terlebih dahulu agar transaksi koreksi dan kandidat duplikasi tidak menumpuk. Urutan impor pada dataset lengkap adalah pendapatan, kebutuhan fitur, workflow, kompetensi, lalu workload. Impor browser mendukung master dan transaksi yang ditentukan pada katalog Excel. Gunakan template dari menu, pilihan sheet, ID referensi, pemetaan kolom, preview dan apply atomik. Dataset dengan kunci stabil mendukung upsert. Riwayat batch menyimpan jejak baris serta rekonsiliasi IDR.
 
 ## Arsitektur dan perilaku data
 
@@ -68,7 +80,7 @@ Untuk uji browser read-only terhadap impor aktual, jalankan ONWRD, lalu set **ON
 3. **Gunakan root repositori sebagai Root Directory dan FastAPI sebagai Framework Preset.** **vercel.json** menjalankan build Vite ke **frontend/dist**. **app.py** mengekspor aplikasi FastAPI yang menyajikan build statis di **/** dan REST API di **/api/** pada origin yang sama. Biarkan Output Directory Vercel mengikuti preset FastAPI. Vite hanya diperlukan saat pengembangan dan build. Atur variabel database pada pengaturan Vercel. Runtime cloud menggunakan koneksi **NullPool** dengan endpoint pooled. Bootstrap akun dan migrasi dilakukan dari workstation atau proses CI terotorisasi.
 4. Impor file internal ke server jarak jauh membutuhkan persetujuan transfer. Bila disetujui, aktifkan **ONWRD_ALLOW_REMOTE_IMPORT** untuk proses impor workstation. Workbook, database lokal, rahasia, dan artefak build diabaikan Git.
 
-Vercel Hobby dibatasi untuk penggunaan pribadi atau nonkomersial. Penggunaan operasional perusahaan membutuhkan validasi kelayakan paket dan persetujuan pengelolaan data internal. Konfigurasi deployment disertakan. Deploy, push, dan transfer data aktual belum dilakukan.
+Vercel Hobby dibatasi untuk penggunaan pribadi atau nonkomersial. Penggunaan operasional perusahaan membutuhkan validasi kelayakan paket dan persetujuan pengelolaan data internal. Konfigurasi deployment dipertahankan. Perubahan transformasi ini masih berada di branch pengembangan lokal. Rilis dan migrasi skema terbaru mengikuti panduan persetujuan.
 
 - [Vercel Terms of Service](https://vercel.com/legal/terms)
 - [FastAPI on Vercel](https://vercel.com/docs/frameworks/backend/fastapi)

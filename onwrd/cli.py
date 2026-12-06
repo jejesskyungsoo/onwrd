@@ -16,7 +16,7 @@ from .db import transaction
 from .imports import FILES, ingest, locate
 
 
-def admin(username, password, automatic=False):
+def admin(username, password, automatic=False, credential_file=None):
     with transaction() as conn:
         if conn.dialect.name == "postgresql":
             conn.exec_driver_sql("SELECT pg_advisory_xact_lock(78202332)")
@@ -33,7 +33,7 @@ def admin(username, password, automatic=False):
             prefix = "demo-" if cfg.demo else ""
             if cfg.database_url.get_backend_name() == "sqlite":
                 prefix += "sqlite-"
-            file = cfg.local_dir / (prefix + "first-login.txt")
+            file = credential_file or cfg.local_dir / (prefix + "first-login.txt")
             file.parent.mkdir(exist_ok=True)
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
             with os.fdopen(os.open(file, flags, 0o600), "w", encoding="utf-8") as stream:

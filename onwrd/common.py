@@ -31,9 +31,18 @@ def one(conn, table, record_id, *, include_archived=False, lock=False):
     return row
 
 
-def allowed(resource, user, write=False):
+def policy_allows(resource, user, write=False):
+    restrictions = user.get("role_policy", {}).get(resource.table.name, {})
+    return user["role"] == "admin" or not (restrictions.get("deny_read") or (write and restrictions.get("deny_write")))
+
+
+def can_access(resource, user, write=False):
     roles = resource.writers if write else resource.readers
-    if user["role"] not in roles:
+    return user["role"] in roles and policy_allows(resource, user, write)
+
+
+def allowed(resource, user, write=False):
+    if not can_access(resource, user, write):
         fail("Akses tidak tersedia untuk peran ini.", 403)
 
 

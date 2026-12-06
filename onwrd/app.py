@@ -5,11 +5,11 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from . import actions, actual_workload, analytics, auth, excel_api, personnel, records, schema as s, workload_fte
+from . import actions, actual_workload, analytics, auth, capacity, commercial, continuity, excel_api, forecast, governance, personnel, records, schema as s, workload_fte
 from .access import visible
 from .order_finance import billing_for_orders
 from .biu import invoice_issued, operational_position, order_number, order_period, position, progress_state, result_order_id
-from .common import as_json, fail, local_today, log, one
+from .common import as_json, can_access, fail, local_today, log, one
 from .config import ROOT, flag
 from .db import connection, transaction
 from .operations import generate_stages, tkdn_schedule
@@ -66,7 +66,7 @@ def order_context(record_id: int, conn=Depends(connection), user=Depends(auth.cu
     summary = {}
     for name in links:
         child = s.RESOURCES[name]
-        if user["role"] not in child.readers:
+        if not can_access(child, user):
             continue
         t = child.table
         archived = [t.c.archived.is_(False)] if child.archive else []
@@ -88,13 +88,13 @@ def order_context(record_id: int, conn=Depends(connection), user=Depends(auth.cu
     ))).select_from(s.product.outerjoin(s.work_catalog, p.catalog_product_id == catalog.id)).where(
         p.order_id == record_id, p.archived.is_(False), visible(s.product),
     )) if "products" in summary else None
-    if user["role"] in s.RESOURCES["invoices"].readers:
+    if can_access(s.RESOURCES["invoices"], user):
         result["billing"] = billing_for_orders(conn, [row], local_today()).get(record_id)
-    if user["role"] in s.RESOURCES["fte_observations"].readers:
+    if can_access(s.RESOURCES["fte_observations"], user):
         result["source_fte_rows"] = conn.scalar(select(func.count()).select_from(s.fte_order_link).where(
             s.fte_order_link.c.order_id == record_id,
         ))
-    if user["role"] in s.RESOURCES["assignments"].readers:
+    if can_access(s.RESOURCES["assignments"], user):
         result["team"] = [{key: member[key] for key in ("employee_id", "name", "role", "assigned_on")}
                           for member in personnel.order_team_rows(conn, row)]
         t = s.order_team.c
@@ -128,7 +128,7 @@ def tracking_template(record_id: int, conn=Depends(connection), user=Depends(aut
         })
     return {"position": active, "operational_position": op, "invoiced": invoiced,
             "rows": rows, "can_activate": order["status"] in {"baru", "berjalan"}
-            and user["role"] in s.RESOURCES["project_stages"].writers and any(r["id"] is None for r in rows)}
+            and can_access(s.RESOURCES["project_stages"], user, True) and any(r["id"] is None for r in rows)}
 
 
 @api.post("/orders/{record_id}/tracking")
@@ -146,13 +146,15 @@ def track_order(record_id: int, user=Depends(auth.current_user)):
 @api.get("/project-progress")
 def project_progress(
     sc: analytics.Scope = Depends(analytics.scope), q: str = Query("", max_length=100),
-    invoiced: bool = False, registration: str | None = None,
+    invoiced: bool = False, registration: str | None = None, billing_only: bool = False,
     limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0, le=1000000),
     conn=Depends(connection), user=Depends(auth.current_user),
 ):
-    records.resource_for("project_stages", user)
+    records.resource_for("invoices" if billing_only else "project_stages", user)
     order, customer, portfolio = s.order.c, s.customer.c, s.portfolio.c
     terms = analytics.order_terms(sc)
+    if billing_only:
+        terms.extend((order.erp_no.is_not(None), order.status != "batal"))
     if registration:
         if registration not in {"draf", "belum_mulai", "aktif", "historis", "selesai", "batal"}:
             fail("Kategori pencatatan order tidak tersedia.")
@@ -169,13 +171,13 @@ def project_progress(
         customer.name.label("customer"), effective_date.label("reference_date"), position(order).label("position"),
         operational_position(order).label("operational_position"), progress_state(order).label("registration_state"),
         order_number().label("order_number"), invoice_issued(order).label("invoiced"), order.contract_value,
-        order.status, order.report_ready_on, order.pic_id,
+        order.status, order.report_ready_on, order.pic_id, order.target_on,
     ).select_from(source).where(*terms).order_by(
         effective_date.desc().nulls_last(), order.id.desc(),
     ).limit(limit).offset(offset)).mappings().all()
     total = conn.scalar(select(func.count()).select_from(source).where(*terms))
     items = [dict(row) for row in page]
-    if user["role"] in s.RESOURCES["invoices"].readers:
+    if can_access(s.RESOURCES["invoices"], user):
         billing = billing_for_orders(conn, items, local_today())
         for item in items:
             item["billing"] = billing.get(item["id"])
@@ -206,7 +208,7 @@ def dashboard_drafts(
 def units(user=Depends(auth.current_user), conn=Depends(connection)):
     records.resource_for("orders", user)
     historical = set(conn.scalars(select(s.ledger.c.unit).where(visible(s.ledger)).distinct())) if (
-        user["role"] in s.RESOURCES["revenue_ledger"].readers
+        can_access(s.RESOURCES["revenue_ledger"], user)
     ) else set()
     names = set(conn.scalars(select(s.unit.c.name).where(s.unit.c.archived.is_(False), visible(s.unit))))
     return sorted(historical | names)
@@ -225,7 +227,7 @@ def checklist(user=Depends(auth.current_user), conn=Depends(connection)):
 
 
 for route in (auth.router, records.router, actions.router, analytics.router, personnel.router,
-              actual_workload.router, workload_fte.router, excel_api.router):
+              actual_workload.router, capacity.router, continuity.router, commercial.router, forecast.router, governance.router, workload_fte.router, excel_api.router):
     api.include_router(route)
 app.include_router(api)
 dist = ROOT / "frontend" / "dist"

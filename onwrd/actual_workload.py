@@ -2,7 +2,7 @@
 
 from calendar import monthrange
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query
@@ -11,10 +11,10 @@ from sqlalchemy import case, func, or_, select
 from . import schema as s
 from .access import visible
 from .auth import current_user
-from .biu import order_number
+from .biu import TKDN_SERVICE, order_number
 from .common import allowed, as_json, fail, local_today
 from .db import connection
-from .workdays import count_workdays
+from .workdays import count_workdays, workday_deadline
 
 router = APIRouter(prefix="/personnel", tags=["personnel"])
 ZERO = Decimal(0)
@@ -97,7 +97,7 @@ def actual_workload(
     start: date | None = Query(None, alias="from"), end: date | None = Query(None, alias="to"),
     person: int | None = Query(None, ge=1), unit: int | None = Query(None, ge=1),
     portfolio: int | None = Query(None, ge=1), q: str = Query("", max_length=120),
-    unit_name: str = Query("", max_length=120), portfolio_code: str = Query("", max_length=4),
+    unit_name: str = Query("", max_length=120), portfolio_code: str = Query("", max_length=12),
     service_name: str = Query("", max_length=120), work_name: str = Query("", max_length=120),
     product_name: str = Query("", max_length=120), status: str = Query("", max_length=30),
     conn=Depends(connection), user=Depends(current_user),
@@ -169,6 +169,26 @@ def schedule(
         if person:
             query = query.where(team.employee_id == person)
         events.extend(dict(row, kind=kind) for row in conn.execute(query).mappings())
+    survey = func.coalesce(o.survey_end_actual_on, o.survey_end_planned_on).label("survey")
+    service = s.service.c
+    targets = select(o.id.label("order_id"), team.employee_id, e.name, order_number().label("order_number"),
+                     team.role, survey).select_from(s.order.join(s.service).join(s.order_team).join(
+                         s.employee, e.id == team.employee_id,
+                     )).where(
+        visible(s.order), visible(s.employee), o.archived.is_(False), team.released_on.is_(None),
+        o.status.in_(("baru", "berjalan")), o.report_ready_on.is_(None), service.code == TKDN_SERVICE,
+        survey.between(first - timedelta(days=90), last),
+    )
+    if person:
+        targets = targets.where(team.employee_id == person)
+    deadlines = {}
+    for row in conn.execute(targets).mappings():
+        survey_date = row["survey"]
+        if survey_date not in deadlines:
+            deadlines[survey_date] = workday_deadline(conn, survey_date)
+        deadline = deadlines[survey_date]
+        if deadline and first <= deadline <= last:
+            events.append(dict(row, kind="Target draf TKDN", start_on=deadline, end_on=deadline))
     events.extend(dict(row, kind="Surat tugas") for row in conn.execute(jobs).mappings())
     events.sort(key=lambda row: (row["start_on"], row["name"], row["order_id"], row["kind"]))
     return as_json({"from": first, "to": last, "events": events})

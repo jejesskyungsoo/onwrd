@@ -24,14 +24,59 @@ export function Empty({ title = "Belum ada data", children }) {
   return <div className="empty"><span><Inbox size={23} /></span><strong>{title}</strong>{children && <p>{children}</p>}</div>;
 }
 
-export function Download({ href, children = "Ekspor Excel" }) {
-  return <a className="button secondary" href={"/api" + href} download><ArrowDownToLine size={16} />{children}</a>;
+export function Download({ href, children = "Ekspor Excel", disabled = false }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function download(event) {
+    event.preventDefault();
+    if (busy || disabled) return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api" + href);
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(typeof body?.detail === "string" ? body.detail : "File gagal diunduh. Coba lagi.");
+      }
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+      const filename = encoded ? decodeURIComponent(encoded) : disposition.match(/filename="([^"]+)"/i)?.[1];
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename || "ONWRD.xlsx";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <span className="download-control">
+    <a className="button secondary" href={"/api" + href} onClick={download}
+      aria-disabled={disabled || busy} download><ArrowDownToLine size={16} />{busy ? "Menyiapkan…" : children}</a>
+    {error && <small role="alert" className="download-error">{error}</small>}
+  </span>;
+}
+
+export function PersonLoad({ ratio }) {
+  if (ratio == null) return <span className="muted">Belum tercatat</span>;
+  const percent = Number(ratio) * 100;
+  return <div className="person-load">
+    <span className={"workload-track" + (percent > 100 ? " is-over" : "")} aria-hidden="true">
+      <i style={{ width: Math.min(100, Math.max(0, percent)) + "%" }} />
+    </span>
+    <strong>{number(percent)}%</strong>
+  </div>;
 }
 
 export function Tag({ value }) {
-  const color = ["selesai", "disetujui", "aktif", "diakui", "menang", "terbit", "dalam masa berlaku", "masukkan", "Selesai"].includes(value)
+  const color = ["selesai", "disetujui", "aktif", "diakui", "menang", "terbit", "dalam masa berlaku", "masukkan", "Selesai", "Aktif", "Siap tagih"].includes(value)
     ? "green" : ["batal", "void", "kedaluwarsa", "kalah", "keluarkan", "dikembalikan"].includes(value)
-      ? "red" : ["berjalan", "ditinjau", "diterima", "diajukan", "negosiasi", "terbuka"].includes(value) ? "blue" : "gray";
+      ? "red" : ["mendesak", "mendekati_jatuh_tempo", "PAD perlu ditinjau"].includes(value) ? "amber" : ["berjalan", "ditinjau", "diterima", "diajukan", "negosiasi", "terbuka"].includes(value) ? "blue" : "gray";
   return value ? <span className={"tag tag-" + color}>{roleNames[value] || value}</span> : "—";
 }
 

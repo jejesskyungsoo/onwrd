@@ -1,78 +1,93 @@
 import {
-  Activity, Archive, BadgeCheck, BriefcaseBusiness, Building2, ChartColumnIncreasing, ChartNoAxesCombined,
-  CircleDollarSign, ClipboardCheck, ClipboardList, Database, FileChartColumnIncreasing, FileCheck2, Files,
-  Gauge, LayoutDashboard, ListTodo, Package, Receipt, Settings2, ShieldCheck, UsersRound,
+  Activity, Archive, BadgeCheck, BriefcaseBusiness, Building2, ChartColumnIncreasing,
+  ChartNoAxesCombined, CircleDollarSign, ClipboardList, Database, FileChartColumnIncreasing,
+  FileCheck2, Files, Gauge, LayoutDashboard, ListTodo, Package, Receipt, Settings2,
+  ShieldCheck, Upload, UsersRound,
 } from "lucide-react";
 
 export const groups = [
   { name: "Dashboard", pages: [
-    ["dashboard", "Dashboard", LayoutDashboard, null, "Business, Operations & Resources"],
+    ["dashboard", "Dashboard", LayoutDashboard, "orders", "Pantau pekerjaan, kapasitas personel, dan realisasi Cabang Semarang."],
   ] },
   { name: "Order Pekerjaan", pages: [
-    ["orders", "Order Management", ClipboardList, "orders", "Kelola draf, registrasi ERP, tim, alamat, dan target pekerjaan."],
-    ["applications", "Permohonan SIINas", FileCheck2, "applications", "Pantau permohonan dan status regulator per order."],
-    ["products", "Product Management", Package, "products", "Kelola lingkup produk, hasil TKDN, dan target penyelesaian."],
-    ["tracking", "Project Tracking", ListTodo, "project_stages", "Lacak tahap, dependensi, target, dan riwayat pekerjaan."],
-    ["documents", "Document Control", Files, "documents", "Tinjau checklist wajib dan simpan versi dokumen."],
-    ["issues", "Issue & SLA", Activity, "issues", "Kelola tindakan, PIC, deadline, dan umur kendala."],
-    ["certificates", "Certificate Monitoring", BadgeCheck, "certificates", "Pantau sertifikat, nilai TKDN, dan masa berlaku."],
+    ["orders", "Daftar Order & Buat Order", ClipboardList, "orders", "Kelola draf, nomor ERP, layanan, pelanggan, dan produk."],
+    ["assignments", "Tim & Surat Tugas", BriefcaseBusiness, "assignments", "Pilih personel, catat Surat Tugas, dan lihat jadwal pekerjaan."],
+    ["tracking", "Progres Pekerjaan", ListTodo, "project_stages", "Perbarui tahapan pekerjaan, pantau tenggat, dan tindak lanjuti kendala."],
+    ["certificates", "Sertifikat / Hasil Pekerjaan", BadgeCheck, "certificates", "Lihat dokumen hasil, tanggal terbit, dan masa berlaku."],
+    ["order-finance", "Ringkasan Keuangan Order", CircleDollarSign, "invoices", "Tinjau kesiapan tagih, PAD, dan pembayaran per order."],
   ] },
   { name: "Personel & Workload", pages: [
-    ["personnel", "Personnel & Competency", UsersRound, "employees", "Cari personel dan periksa status pelatihan atau kompetensi."],
-    ["assignments", "Assignment & ST", BriefcaseBusiness, "assignments", "Kelola penugasan, ST, kompetensi, dan benturan jadwal."],
-    ["workload", "Workload Analysis", Gauge, "activities", "Pantau FTE aktual, akumulasi pekerjaan dan jadwal penugasan."],
+    ["personnel", "Data Personel", UsersRound, "employees", "Direktori pegawai, unit kerja, dan persentase beban yang tercatat."],
+    ["competency", "Kompetensi & Brevet", BadgeCheck, "competencies", "Kelola kompetensi, bukti brevet, dan masa berlaku."],
+    ["workload", "Beban Kerja & FTE", Gauge, "activities", "Tinjau jam disetujui, FTE aktual, dan jumlah pekerjaan per personel."],
   ] },
   { name: "Keuangan", pages: [
-    ["pad", "PAD Monitoring", CircleDollarSign, "pad", "Kelola nilai potensial, prognosa, PAD aktual, dan persetujuan."],
-    ["pad-forecast", "PAD Forecast", ChartNoAxesCombined, "pad_snapshots", "Pantau prognosa PAD per bulan dan simpan snapshot."],
-    ["invoices", "Invoice & Payment", Receipt, "invoices", "Pantau tagihan, uang muka, pelunasan, dan saldo."],
-    ["revenue", "Revenue Monitoring", ChartColumnIncreasing, "revenue_actuals", "Tinjau transaksi sumber, realisasi resmi, forecast, dan target RKAP."],
+    ["invoices", "Invoice & Pembayaran", Receipt, "invoices", "Catat tagihan, DP, pelunasan, dan alokasi PAD."],
+    ["revenue", "Pendapatan & RKAP", ChartColumnIncreasing, "revenue_actuals", "Tinjau transaksi sumber, realisasi resmi, biaya, dan selisih dari RKAP."],
   ] },
   { name: "Pelanggan & Peluang", pages: [
-    ["customers", "Customer Database", Building2, "customers", "Kelola profil, kontak, dan histori order per pelanggan."],
-    ["prospects", "Prospect Pipeline", BriefcaseBusiness, "prospects", "Pantau peluang, SPH, dan tindak lanjut pelanggan."],
+    ["customers", "Pelanggan & Kontak", Building2, "customers", "Telusuri profil, kontak, dan histori order pelanggan."],
+    ["prospects", "Pipeline & SPH", BriefcaseBusiness, "prospects", "Kelola peluang, penawaran, tindak lanjut, dan resertifikasi."],
   ] },
   { name: "Laporan", pages: [
-    ["reports", "Reports & Export", FileChartColumnIncreasing, null, "Tinjau ringkasan dan ekspor laporan sesuai filter."],
+    ["reports", "Laporan", FileChartColumnIncreasing, "orders", "Tinjau dan unduh laporan operasional, personel, dan keuangan."],
   ] },
   { name: "Administrasi", pages: [
-    ["master", "Master Data", Database, "services", "Kelola layanan, versi workflow, checklist, kalender, dan parameter FTE."],
-    ["users", "Users & Audit", ShieldCheck, "users", "Kelola akses pengguna dan telusuri riwayat perubahan."],
-    ["imports", "Import & Demo Settings", Settings2, "import_runs", "Validasi pemetaan Excel, periksa riwayat impor, dan kelola database demo."],
+    ["master", "Master Layanan & Workflow", Database, "services", "Atur portofolio, subportofolio, jasa, tahapan, dan persyaratan."],
+    ["standards", "Standar Jam & Kalender", Settings2, "calendar_days", "Atur hari kerja, standar jam jasa, dan parameter kapasitas."],
+    ["users", "Pengguna & Hak Akses", ShieldCheck, "users", "Kelola akun, peran, status akses, dan cakupan data."],
+    ["audit", "Audit & Riwayat Impor", Archive, "audit_events", "Tinjau perubahan data, riwayat unggah, dan hasil validasi."],
+    ["imports", "Pusat Upload Data", Upload, "import_runs", "Pilih dataset, petakan kolom, dan validasi workbook sebelum mengimpor."],
   ] },
 ];
 
+const contextual = [
+  ["applications", "Permohonan SIINas", FileCheck2, "applications", "Kelola permohonan regulator yang terkait dengan order."],
+  ["products", "Produk Order", Package, "products", "Kelola jenis produk dalam lingkup pekerjaan."],
+  ["documents", "Dokumen Order", Files, "documents", "Tinjau checklist dan versi dokumen pekerjaan."],
+  ["issues", "Kendala & SLA", Activity, "issues", "Tinjau kendala dan tindak lanjut pekerjaan."],
+  ["pad", "Catatan PAD", CircleDollarSign, "pad", "Tinjau serta koreksi bukti PAD pada order terkait."],
+  ["pad-forecast", "Prognosa PAD", ChartNoAxesCombined, "pad", "Tinjau prognosa bulanan dan snapshot PAD."],
+];
+
 export const tabsFor = {
-  applications: [["source_references", "Rekap pengajuan"], ["applications", "Permohonan SIINas"]],
-  issues: [["source_references", "Catatan penagihan sumber"], ["issues", "Kendala & SLA"]],
-  personnel: [["employees", "Personel"], ["competencies", "Kompetensi & pelatihan"]],
-  assignments: [["assignments", "Penugasan"], ["personnel_workload", "Tim order"], ["fte_observations", "Tim workbook TKDN"], ["source_references", "Tim Dokumen Pusat"]],
-  tracking: [["project_stages", "Tahap pekerjaan"], ["stage_history", "Riwayat perubahan"]],
-  documents: [["source_references", "Rekap dokumen TKDN"], ["documents", "Checklist"], ["document_revisions", "Versi dokumen"]],
-  certificates: [["source_references", "Rekap penerbitan"], ["certificates", "Laporan & sertifikat"], ["certificate_files", "Lampiran"]],
-  invoices: [["revenue_ledger", "Invoice sumber BIU"], ["invoices", "Tagihan"], ["payments", "Pembayaran"], ["invoice_allocations", "Alokasi PAD"], ["source_references", "Catatan penagihan sumber"]],
-  pad: [["revenue_ledger", "Ledger PAD BIU"], ["pad", "Daftar PAD"], ["pad_history", "Riwayat"]],
-  customers: [["customers", "Pelanggan"], ["contacts", "Kontak"]],
-  prospects: [["prospects", "Peluang"], ["followups", "Tindak lanjut"], ["quotations", "SPH"]],
+  applications: [["applications", "Permohonan SIINas"], ["source_references", "Rekap pengajuan"]],
+  issues: [["issues", "Kendala"], ["source_references", "Catatan penagihan sumber"]],
+  personnel: [["employees", "Data Personel"]],
+  competency: [["competencies", "Register kompetensi"], ["training_records", "Pelatihan"]],
+  assignments: [["assignments", "Surat Tugas"], ["personnel_workload", "Tim order"], ["personnel_schedule", "Kalender jadwal"]],
+  tracking: [["project_positions", "Posisi order"], ["project_stages", "Tahap pekerjaan"], ["issues", "Kendala"], ["stage_history", "Riwayat"]],
+  documents: [["documents", "Checklist"], ["document_revisions", "Versi dokumen"], ["source_references", "Rekap dokumen TKDN"]],
+  certificates: [["results_register", "Register hasil"], ["certificates", "Data dokumen"], ["certificate_calendar", "Kalender resertifikasi"], ["certificate_files", "Lampiran"], ["source_references", "Rekap penerbitan"]],
+  "order-finance": [["order_billing", "Ringkasan per order"], ["pad", "Data PAD"], ["pad_history", "Riwayat PAD"]],
+  invoices: [["invoices", "Tagihan"], ["payments", "Pembayaran"], ["invoice_allocations", "Alokasi PAD"], ["revenue_ledger", "Invoice sumber BIU"]],
+  pad: [["pad", "Data PAD"], ["pad_history", "Riwayat"], ["revenue_ledger", "Ledger PAD BIU"]],
+  customers: [["customers", "Perusahaan"], ["contacts", "Kontak"], ["customer_360", "Profil & histori"], ["customer_sites", "Lokasi"],
+    ["account_plans", "Pengembangan akun"], ["customer_analytics", "Analitik pelanggan"], ["service_matrix", "Matriks jasa"], ["customer_service_reviews", "Review kelayakan"], ["market_map", "Peta pasar"], ["identity_review", "Kandidat duplikasi"], ["customer_identity_reviews", "Review identitas"]],
+  prospects: [["prospects", "Peluang"], ["quotations", "SPH"], ["followups", "Tindak lanjut"], ["certificate_calendar", "Resertifikasi"]],
   master: [
-    ["services", "Layanan"], ["subportfolios", "Subportofolio"], ["org_units", "Unit organisasi"], ["workflows", "Workflow"], ["workflow_steps", "Tahap workflow"],
-    ["document_templates", "Template dokumen"], ["calendar_days", "Kalender"],
-    ["service_requirements", "Syarat kompetensi"], ["fte_parameters", "Parameter FTE"], ["portfolios", "Portofolio"],
-    ["work_catalog", "Klasifikasi pekerjaan dan produk"], ["workload_policy", "Kebijakan workload"],
+    ["services", "Jasa"], ["subportfolios", "Subportofolio"], ["portfolios", "Portofolio"], ["org_units", "Unit organisasi"],
+    ["workflows", "Workflow"], ["workflow_steps", "Tahapan & SLA"], ["document_templates", "Checklist dokumen"],
+    ["service_requirements", "Persyaratan kompetensi"], ["work_catalog", "Katalog jenis pekerjaan & produk"],
+    ["industry_sectors", "Sektor industri"], ["service_eligibility", "Kelayakan jasa"], ["expiry_rules", "Ambang sertifikat"],
+    ["intelligence_settings", "Parameter peringatan"],
   ],
-  users: [["users", "Pengguna"], ["audit_events", "Log audit"]],
-  imports: [["import_runs", "Riwayat impor"], ["source_references", "Referensi workbook"]],
-  workload: [["actual_workload", "Beban personel"], ["personnel_schedule", "Jadwal personel"], ["activities", "Aktivitas aktual"],
-    ["staff_assignments", "Beban penugasan"], ["source_workload", "Ringkasan workbook TKDN"],
-    ["fte_observations", "FTE TKDN sumber"], ["workload_reference", "Baseline awal"]],
+  standards: [["calendar_days", "Kalender kerja"], ["fte_parameters", "Standar jam jasa & tahap"], ["workload_policy", "Parameter kapasitas"], ["workload_reference", "Referensi beban"]],
+  users: [["users", "Pengguna"], ["role_policies", "Hak akses per peran"]],
+  audit: [["audit_events", "Log audit"], ["import_runs", "Riwayat impor"], ["import_rows", "Jejak baris"], ["data_quality", "Kualitas data"]],
+  imports: [["source_references", "Referensi workbook"]],
+  workload: [["actual_workload", "FTE aktual"], ["personnel_schedule", "Kalender jadwal"], ["activities", "Log jam aktual"],
+    ["staff_assignments", "Beban penugasan"], ["source_workload", "Referensi FTE TKDN"], ["fte_observations", "Rekap sumber TKDN"]],
   revenue: [
     ["revenue_ledger", "Transaksi sumber"], ["revenue_actuals", "Aktual resmi"], ["revenue_targets", "RKAP bulanan"], ["annual_revenue_targets", "RKAP tahunan"],
-    ["revenue_forecasts", "Forecast"], ["account_mappings", "Pemetaan akun"], ["ledger_reviews", "Review transaksi"],
+    ["project_costs", "Biaya proyek"], ["project_finance", "Backlog & kontribusi"], ["project_cost_reviews", "Kelengkapan biaya"],
+    ["revenue_forecasts", "Forecast resmi"], ["forecast_models", "Model forecasting"], ["forecast_snapshots", "Snapshot forecast"],
+    ["forecast_scenarios", "Skenario"], ["backlog_recognition", "Jadwal pengakuan"], ["account_mappings", "Pemetaan akun"], ["ledger_reviews", "Review transaksi"],
   ],
 };
 
 export const roleNames = {
-  admin: "Administrator", manager: "Manager", coordinator: "Koordinator",
+  admin: "Administrator", manager: "Manajemen Cabang", coordinator: "Koordinator", viewer: "Viewer",
   pic: "PIC", reviewer: "Reviewer", finance: "Finance", bd: "Business Development",
   berlaku_sampai: "Berlaku sampai tanggal", tanpa_masa_berlaku: "Tanpa masa berlaku", belum_diketahui: "Belum diketahui",
 };
@@ -81,8 +96,13 @@ export const portfolioNames = { PIK: "PIK", LSI: "LSI", KSP: "KSP", BTBR: "Batu 
 
 export function visibleGroup(group, resources, role) {
   return group.pages.filter(([page, , , source]) => {
-    if (page === "reports") return ["admin", "manager", "coordinator", "finance"].includes(role);
-    if (page === "master") return role === "admin";
-    return !source || Boolean(resources[source]) || tabsFor[page]?.some(([key]) => resources[key]);
+    if (page === "reports") return Boolean(resources.orders) && ["admin", "manager", "coordinator", "finance"].includes(role);
+    if (["master", "standards", "audit", "imports"].includes(page)) return role === "admin" && Boolean(resources[source]);
+    if (page === "dashboard") return true;
+    return Boolean(resources[source]) || (page !== "order-finance" && tabsFor[page]?.some(([key]) => resources[key]));
   });
+}
+
+export function contextualPage(page, resources, role) {
+  return visibleGroup({ pages: contextual }, resources, role).find(([id]) => id === page);
 }

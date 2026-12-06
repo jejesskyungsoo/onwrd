@@ -46,14 +46,18 @@ def billing_for_orders(conn, orders, today):
         i.order_id.in_(ids), visible(s.invoice), i.status == "terbit", i.issued_on <= today,
     ).order_by(i.issued_on, i.id)).mappings():
         invoices[row["order_id"]].append(dict(row))
-    for row in conn.execute(select(a.id, a.order_id, a.reference, a.issued_on, a.actual_amount, a.status).where(
+    for row in conn.execute(select(
+        a.id, a.order_id, a.reference, a.issued_on, a.actual_amount, a.status, a.forecast_amount, a.forecast_on,
+    ).where(
         a.order_id.in_(ids), visible(s.pad), a.archived.is_(False),
     ).order_by(a.issued_on, a.id)).mappings():
         issue = row["issued_on"]
         age = (today - issue).days if issue and issue <= today else None
+        review_on = after_months(issue, 6) if age is not None and row["status"] == "disetujui" else None
         pads[row["order_id"]].append(dict(
-            row, age_days=age, aging_bucket=aging_bucket(issue, today),
-            review_required=bool(row["status"] == "disetujui" and age is not None and today >= after_months(issue, 6)),
+            row, age_days=age, aging_bucket=aging_bucket(issue, today), review_on=review_on,
+            days_to_review=(review_on - today).days if review_on else None,
+            review_required=bool(review_on and today >= review_on),
         ))
     o, srv, cert, prod = s.order.c, s.service.c, s.certificate.c, s.product.c
     flags = dict((row.id, row) for row in conn.execute(select(
@@ -69,6 +73,11 @@ def billing_for_orders(conn, orders, today):
         cert.issued_on <= today,
     ).group_by(cert_order)).all())
 
+    stage = s.stage.c
+    proforma_dates = dict(conn.execute(select(stage.order_id, func.max(stage.started_on)).where(
+        visible(s.stage), stage.order_id.in_(ids), stage.status.in_(("berjalan", "selesai")),
+        func.lower(stage.name).like("proforma%"),
+    ).group_by(stage.order_id)).all())
     result = {}
     for row in orders:
         ident, total = row["id"], row["contract_value"]
@@ -90,7 +99,17 @@ def billing_for_orders(conn, orders, today):
         )
         aging_on = invoice_on if recognized and remaining and invoice_on and invoice_on < today else None
         ready = flags_for_order.draft_reached or row["report_ready_on"] is not None
+        open_pad = [item["forecast_amount"] for item in pads[ident]
+                    if item["forecast_amount"] is not None and item["forecast_on"] and item["issued_on"] is None
+                    and item["status"] in {"diajukan", "ditinjau", "disetujui"} and item["actual_amount"] is None]
+        posted_pad = [item["actual_amount"] for item in pads[ident]
+                      if item["status"] == "disetujui" and item["actual_amount"] is not None]
+        proforma_on = proforma_dates.get(ident)
         result[ident] = {
+            "proforma_on": proforma_on,
+            "proforma_age_days": (today - proforma_on).days if proforma_on and proforma_on <= today else None,
+            "pad_forecast": sum(open_pad, ZERO) if open_pad else None,
+            "pad_actual": sum(posted_pad, ZERO) if posted_pad else None,
             "tkdn": tkdn, "ready_to_bill": bool(ready and row["status"] != "batal"),
             "dp_received": dp, "payments_received": received, "contract_remaining": remaining,
             "claim_on": claim_on, "invoice_on": invoice_on,

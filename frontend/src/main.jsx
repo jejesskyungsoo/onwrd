@@ -1,13 +1,13 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowRight, BarChart3, ChevronDown, ChevronRight, Eye, EyeOff, KeyRound, LockKeyhole,
+  ArrowRight, ChevronDown, ChevronRight, Eye, EyeOff, KeyRound, LockKeyhole,
   LogOut, Menu, X,
 } from "lucide-react";
 import "@fontsource-variable/plus-jakarta-sans";
 import "./styles.css";
 import { api, link, position } from "./api";
-import { groups, roleNames, visibleGroup } from "./navigation";
+import { contextualPage, groups, roleNames, visibleGroup } from "./navigation";
 import { Banner, Loading, Mark, PasswordDialog } from "./ui";
 import { ModulePage } from "./modules";
 import { Dashboard, FinancePage, ReportsPage, WorkloadPage } from "./analytics";
@@ -33,10 +33,8 @@ function Login({ authenticate }) {
     <section className="login-hero">
       <Mark />
       <div className="login-message">
-        <div className="login-eyebrow"><BarChart3 size={17} /> Business & Operational Intelligence</div>
-        <h1>Satu panel untuk<br />kinerja bisnis <em>dan operasi.</em></h1>
-        <p>Pantau order, kapasitas personel, dan realisasi pendapatan Bidang Inspeksi Umum.</p>
-        <div className="login-portfolios">{["PIK", "LSI", "KSP", "BTBR", "MIN"].map((name) => <span key={name}>{name}</span>)}</div>
+        <h1>Ruang kerja<br /><em>Inspeksi Umum.</em></h1>
+        <p>Kelola order, pantau progres, dan tinjau beban personel Cabang Semarang.</p>
       </div>
       <div className="login-org">PT SUCOFINDO <span>Cabang Semarang</span></div>
     </section>
@@ -71,8 +69,10 @@ function Shell({ user, meta, logout }) {
     window.addEventListener("hashchange", listener);
     return () => window.removeEventListener("hashchange", listener);
   }, []);
-  const currentGroup = sections.find((group) => group.pages.some(([page]) => route.page === page));
-  const item = currentGroup?.pages.find(([page]) => route.page === page);
+  const detail = contextualPage(route.page, meta.resources, user.role);
+  const currentGroup = detail ? groups.find(group => group.name === "Order Pekerjaan") :
+    sections.find(group => group.pages.some(([page]) => route.page === page));
+  const item = detail || currentGroup?.pages.find(([page]) => route.page === page);
   const title = item?.[1] || "Halaman tidak tersedia";
   useEffect(() => { document.title = title + " | ONWRD"; }, [title]);
   const props = { route, user, meta, item };
@@ -82,8 +82,8 @@ function Shell({ user, meta, logout }) {
   return <div className="shell">
     {navOpen && <button className="mobile-dimmer" aria-label="Tutup navigasi" onClick={() => setNavOpen(false)} />}
     <aside className={"sidebar " + (navOpen ? "sidebar-open" : "")}>
-      <a href="#/dashboard" className="sidebar-brand">
-        <Mark small /><span>INSPEKSI UMUM</span>
+      <a href={link("dashboard")} className="sidebar-brand" aria-label="ONWRD, kembali ke dashboard">
+        <Mark small /><span>Inspeksi Umum</span>
       </a>
       <nav aria-label="Menu utama">
         {sections.map((group) => {
@@ -112,7 +112,8 @@ function Shell({ user, meta, logout }) {
       <header className="topbar">
         <div className="breadcrumb">
           <button className="icon-button mobile-menu" type="button" aria-label="Buka navigasi" onClick={() => setNavOpen(!navOpen)}><Menu size={22} /></button>
-          <span>{currentGroup?.name || "ONWRD"}</span><ChevronRight size={15} /><strong>{title}</strong>
+          {currentGroup?.name && currentGroup.name !== title && <><span>{currentGroup.name}</span><ChevronRight size={15} /></>}
+          <strong>{title}</strong>
         </div>
         <div className="header-user">
           {meta.demo && <span className="demo-badge">Database demo</span>}

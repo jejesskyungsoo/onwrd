@@ -69,7 +69,7 @@ def requirements_for(conn, service_id, work_type_id, catalog_product_id, role):
     for row in rows:
         if row.assignment_role is None or role_name(row.assignment_role) == role_name(role):
             key = row.name.casefold()
-            matched[key] = {"name": row.name, "certificate": row.certificate_required or
+            matched[key] = {"name": row.name, "service_id": service_id, "certificate": row.certificate_required or
                            matched.get(key, {}).get("certificate", False)}
     return matched
 
@@ -82,10 +82,10 @@ def evaluate_competence(requirements, records, start, end):
     missing = []
     incomplete = False
     for key, requirement in requirements.items():
-        same = [row for row in records if row["name"].casefold() == key]
+        same = [row for row in records if row["name"].casefold() == key and row.get("service_id") in (None, requirement.get("service_id"))]
         certificate = requirement["certificate"]
         verified = any(
-            row["issued_on"] and row["issued_on"] <= start
+            row.get("validation_state") not in {"belum_divalidasi", "dicabut"} and row["issued_on"] and row["issued_on"] <= start
             and (row["expires_on"] >= end if row["expires_on"] else not certificate)
             and (not certificate or row["certificate_no"])
             for row in same
@@ -111,7 +111,7 @@ def competence_rows(conn, employee_ids):
     result = defaultdict(list)
     c = s.competency.c
     for row in conn.execute(select(
-        c.employee_id, c.name, c.category, c.certificate_no, c.issued_on, c.expires_on,
+        c.employee_id, c.name, c.category, c.certificate_no, c.issued_on, c.expires_on, c.service_id, c.validation_state,
     ).where(c.employee_id.in_(employee_ids), c.archived.is_(False)).order_by(c.name, c.id)).mappings():
         result[row["employee_id"]].append(row)
     return result
