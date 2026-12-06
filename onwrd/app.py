@@ -1,7 +1,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -233,4 +233,13 @@ for route in (auth.router, records.router, actions.router, analytics.router, per
 app.include_router(api)
 dist = ROOT / "frontend" / "dist"
 if dist.is_dir() or flag("VERCEL"):
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+    def frontend_index():
+        index = dist / "index.html"
+        if not index.is_file():
+            fail("Build frontend ONWRD belum tersedia.", 503)
+        # A deployment can reuse the file timestamp and size with different asset names.
+        return HTMLResponse(index.read_bytes(), headers={"Cache-Control": "no-store"})
+
     app.frontend("/", directory=dist, fallback=None, check_dir=False)

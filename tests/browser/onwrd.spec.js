@@ -33,6 +33,11 @@ async function login(page) {
 
 test("login, all 20 menu routes, and API/console errors", async ({ page }) => {
   test.setTimeout(90000);
+  for (const entry of ["/", "/index.html"]) {
+    const html = await page.request.get(entry, { headers: { "If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT" } });
+    expect(html.status()).toBe(200);
+    expect(html.headers()["cache-control"]).toBe("no-store");
+  }
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => { if (message.type() === "error" && !message.text().includes("401 (Unauthorized)")) errors.push(message.text()); });
