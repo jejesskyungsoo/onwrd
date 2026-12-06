@@ -336,7 +336,19 @@ def validate_ops(conn, table, r, old):
                 prev = one(conn, workflow_step, r["predecessor_id"])
                 if prev["workflow_id"] != r["workflow_id"] or prev["sequence"] >= r["sequence"]:
                     fail("Pendahulu harus berada sebelumnya pada versi workflow yang sama.")
+    elif table is s.task_letter:
+        parent = one(conn, order, r["order_id"])
+        if one(conn, service, parent["service_id"])["code"] not in SIINAS_SERVICE_CODES:
+            fail("Surat Tugas Opening Meeting dan Verifikasi Lapangan tersedia untuk pekerjaan TKDN.")
+        if old and (old["order_id"], old["phase"]) != (r["order_id"], r["phase"]):
+            fail("Order dan kegiatan tetap mengikuti Surat Tugas asal.", 409)
+        ordered_dates(r, "start_on", "end_on", "Surat Tugas")
     elif table is assignment:
+        if old and any(r[key] != old[key] for key in ("order_id", "employee_id", "assignment_role")) and conn.scalar(
+            select(s.task_letter_verifier.c.assignment_id)
+            .where(s.task_letter_verifier.c.assignment_id == old["id"]).limit(1)
+        ) is not None:
+            fail("Lepaskan penugasan dari Surat Tugas TKDN sebelum mengubah order, personel, atau peran.", 409)
         ordered_dates(r, "start_on", "end_on", "penugasan")
         same_order(conn, r, "product_id", product)
         if old and old["status"] != "draf":

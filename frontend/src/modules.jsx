@@ -8,10 +8,11 @@ import { roleNames, tabsFor } from "./navigation";
 import { catalogFilters, OrderTeamEditor, PersonnelWorkload, requirementPayload, teamPayload } from "./personnel";
 import { Banner, Dialog, Download, Empty, Field, formatCell, Loading, PersonLoad, Reference, Tag } from "./ui";
 import { OrderBilling, PersonnelSchedule, TkdnTargets, registrationLabels } from "./work-display";
-import { CustomerProfile, IdentityReview, RenewalCalendar } from "./continuity";
+import { CustomerProfile, CustomerRecordActions, IdentityReview, RenewalCalendar } from "./continuity";
 import { CustomerAnalytics, MarketMap, PipelineSummary, ServiceMatrix } from "./commercial";
 import { DataQuality } from "./governance";
 import { OrderFinanceOverview, ResultsRegister, SupportingFiles } from "./order-views";
+import { TaskLetterVerifiers } from "./task-letters";
 
 const columns = {
   action_items: ["alert_type", "reason", "priority", "owner_id", "due_on", "status"],
@@ -30,6 +31,8 @@ const columns = {
   fte_observations: ["source_person", "employee_id", "source_orders", "month", "basis", "person_days", "hours", "fte"],
   annual_revenue_targets: ["year", "portfolio_id", "amount", "source_reference"],
   customers: ["name", "sector", "location"],
+  customer_legal_documents: ["title", "customer_id", "kind", "issued_on", "status"],
+  task_letters: ["letter_no", "phase", "order_id", "subject", "start_on", "end_on"],
   prospects: ["title", "customer_id", "amount", "probability", "follow_up_on", "status"],
   invoices: ["number", "order_id", "kind", "amount", "issued_on", "status"],
   revenue_ledger: ["invoice_no", "order_no", "invoice_on", "kind", "currency", "amount", "duplicate_candidate"],
@@ -51,7 +54,7 @@ const links = {
     ["tracking", "project_stages", "order_id", "Tahap pekerjaan"],
     ["documents", "documents", "order_id", "Checklist"],
     ["certificates", "certificates", "order_id", "Laporan & sertifikat"],
-    ["issues", "issues", "order_id", "Kendala"],
+    ["tracking", "issues", "order_id", "Kendala"],
     ["assignments", "assignments", "order_id", "Penugasan"],
     ["pad", "pad", "order_id", "PAD"],
     ["invoices", "invoices", "order_id", "Tagihan"],
@@ -65,6 +68,8 @@ const links = {
   prospects: [["prospects", "followups", "prospect_id", "Tindak lanjut"], ["prospects", "quotations", "prospect_id", "Surat penawaran"]],
   documents: [["documents", "document_revisions", "document_id", "Versi dokumen"]],
   certificates: [["certificates", "certificate_files", "certificate_id", "Lampiran sertifikat"]],
+  applications: [["products", "products", "application_id", "Produk permohonan"]],
+  products: [["certificates", "certificates", "product_id", "Sertifikat produk"]],
   pad: [["pad", "pad_history", "pad_id", "Riwayat PAD"]],
 };
 const titles = Object.fromEntries([
@@ -224,7 +229,11 @@ function EditRecord({ name, spec, row, labels, seed, initialTeam = [], initialRe
     const index = pivot.indexOf(field.name);
     return index < 0 ? spec.fields.indexOf(field) + 3 : index;
   };
-  const editable = spec.fields.filter(f => f.editable && (name !== "prospects" || !row?.converted_order_id || ["renewed_certificate_id", "follow_up_on", "next_action"].includes(f.name)) && (!orderForm || (
+  const fixedFields = name === "task_letters" ? ["order_id", "phase"] :
+    name === "customer_legal_documents" ? ["customer_id", "kind"] : [];
+  const editable = spec.fields.filter(f => f.editable && !(editing && fixedFields.includes(f.name))
+    && !(name === "customer_legal_documents" && !editing && f.name === "status")
+    && (name !== "prospects" || !row?.converted_order_id || ["renewed_certificate_id", "follow_up_on", "next_action"].includes(f.name)) && (!orderForm || (
     !["pic_id", "complexity"].includes(f.name) && (!row?.erp_no || f.name !== "erp_no") &&
     (!editing || !["service_id", "portfolio_id"].includes(f.name)) &&
     (!surveyFields.includes(f.name) || service.data?.item.code === "PIK-TKDN")
@@ -398,7 +407,15 @@ function LinkedDetail({ name, row, resources, revision }) {
         <a className="text-link" href={link("invoices", { tab: "revenue_ledger", f_order_no: row.erp_no })}>Lihat bukti invoice</a>}
     </div>}
     {name === "action_items" && actionDestination(row) && <a className="button secondary" href={actionDestination(row)}>Buka record terkait</a>}
-    {name === "customers" && <a className="button secondary" href={link("customers", { tab: "customer_360", id: row.id })}>Customer 360°</a>}
+    {name === "customers" && <div className="stack">
+      <CustomerRecordActions customer={row} resources={resources} />
+      <a className="text-link" href={link("customers", { tab: "customer_360", id: row.id })}>Customer 360°</a>
+    </div>}
+    {data?.has_tkdn_letters && <a className="button secondary" href={link("assignments", {
+      tab: "task_letters", f_order_id: row.id,
+    })}>Surat Tugas TKDN</a>}
+    {["certificates", "applications", "products", "issues"].includes(name) && row.order_id && resources.orders &&
+      <a className="button secondary" href={link("orders", { id: row.order_id })}>Lihat order terkait</a>}
     {name === "project_stages" && resources.documents && <p className="muted">Lampiran bukti opsional. Buka Dokumen bukti tahap untuk mengunggah file.</p>}
     {name === "forecast_snapshots" && data && <div className="related stack">
       <h3>Evaluasi forecast · {data.month.slice(0, 7)} · IDR</h3>
@@ -461,13 +478,14 @@ function LinkedDetail({ name, row, resources, revision }) {
   </>;
 }
 
-function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved, readOnly = false }) {
+function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved, readOnly = false, autoEdit = false }) {
   const [revision, setRevision] = useState(0);
-  const [mode, setMode] = useState(id ? "detail" : "create");
+  const [view, setMode] = useState(id ? (autoEdit && spec.writable ? "edit" : "detail") : "create");
   const [action, setAction] = useState("");
   const [message, setMessage] = useState("");
   const { data, error, loading } = useRequest(id ? "/records/" + name + "/" + id : null, revision);
   const row = data?.item;
+  const mode = view === "edit" && row && !canEdit(name, row, spec) ? "detail" : view;
   const detailFields = spec.fields.filter(field => (name !== "orders" || (
     field.name !== "complexity" && (data?.uses_siinas || !["survey_end_planned_on", "survey_end_actual_on", "documents_ready_on"].includes(field.name))
   )) && (name !== "products" || field.name !== "application_id" || row?.application_id));
@@ -499,7 +517,15 @@ function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved, readO
         </li>)}</ul>
       </section>}
       <LinkedDetail name={name} row={row} resources={meta.resources} revision={revision} />
-      {["assignments", "competencies"].includes(name) && <SupportingFiles name={name} row={row}
+      {data.attachments?.length > 0 && <ul className="attachment-list" aria-label="Unduh lampiran sertifikat">
+        {data.attachments.map(file => <li key={file.id}><Download href={"/certificates/files/" + file.id + "/download"}>
+          {file.filename}
+        </Download><small>{number(file.size / 1024)} KB</small></li>)}
+      </ul>}
+      {name === "task_letters" && meta.resources.assignments && <TaskLetterVerifiers row={row}
+        writable={spec.writable} revision={revision} onSaved={() => setRevision(value => value + 1)} />}
+      {["assignments", "competencies", "customer_legal_documents", "task_letters"].includes(name) && !row.archived &&
+        <SupportingFiles name={name} row={row}
         writable={spec.writable && !row.archived} revision={revision} onSaved={() => setRevision(value => value + 1)} />}
       {!readOnly && <div className="button-row">
         {canEdit(name, row, spec) && <button className="button primary" type="button" onClick={() => setMode("edit")}>Edit record</button>}
@@ -572,7 +598,7 @@ export function ImportPanel({ name, spec, onDone }) {
   </div>;
 }
 
-function RowTable({ name, spec, rows, labels, loadByPerson, show, sort, sortBy }) {
+function RowTable({ name, spec, rows, labels, loadByPerson, show, sort, sortBy, resources }) {
   const fields = (columns[name] || spec.fields.filter((f) => f.kind !== "json").slice(0, 7).map((f) => f.name))
     .map((key) => spec.fields.find((f) => f.name === key) || FIELDS[key]).filter(Boolean);
   return <div className="table-scroll">
@@ -591,7 +617,10 @@ function RowTable({ name, spec, rows, labels, loadByPerson, show, sort, sortBy }
             field.name === "amount" && name === "revenue_ledger" ? number(row.amount) :
               formatCell(field, row[field.name], labels)}
         </td>)}
-        <td><button className="icon-button row-more" aria-label={"Lihat detail " + (row[spec.label] || row.draft_no || row.id)} onClick={() => show(row.id)}><MoreHorizontal size={20} /></button></td>
+        <td><div className="button-row">
+          {name === "customers" && <CustomerRecordActions customer={row} resources={resources} />}
+          <button className="icon-button row-more" aria-label={"Lihat detail " + (row[spec.label] || row.draft_no || row.id)} onClick={() => show(row.id)}><MoreHorizontal size={20} /></button>
+        </div></td>
       </tr>)}</tbody>
     </table>
   </div>;
@@ -794,7 +823,7 @@ export function ResourcePanel({ name, route, meta, user, onChange, readOnly = fa
       loading && !rows.length ? <Loading /> : !rows.length ? <Empty title={search || used.length ? "Record tidak ditemukan" : "Belum ada record"}>
         {search || used.length ? "Ubah pencarian atau filter." : spec.creatable ? "Tambahkan record melalui formulir atau impor yang tersedia." : "Data muncul setelah sumber terkait tersedia."}
       </Empty> : <>
-        <RowTable name={name} spec={spec} rows={rows} labels={data.labels} loadByPerson={loadByPerson}
+        <RowTable name={name} spec={spec} rows={rows} labels={data.labels} loadByPerson={loadByPerson} resources={meta.resources}
           show={setOpened} sort={sort} sortBy={(field) => { setOffset(0); setSort((old) => ({ field, direction: old.field === field && old.direction === "asc" ? "desc" : "asc" })); }} />
         <footer className="table-footer"><span>{number(offset + 1)}–{number(offset + rows.length)} dari {number(data.total)}</span>
           <div className="button-row"><button className="icon-button" aria-label="Halaman sebelumnya" disabled={offset === 0}
@@ -805,7 +834,8 @@ export function ResourcePanel({ name, route, meta, user, onChange, readOnly = fa
       </>}
     {(opened || newRecord) && <RecordPanel key={opened || "new"} name={name} spec={spec} id={opened} seed={Object.fromEntries(
       Object.entries(filter).filter(([key, value]) => key.startsWith("f_") && value).map(([key, value]) => [key.slice(2), value]))}
-      meta={meta} user={user} readOnly={readOnly} onClose={() => { setOpened(null); setNewRecord(false); }} onSaved={update} />}
+      meta={meta} user={user} readOnly={readOnly} autoEdit={route.filters.edit === "1" && Number(route.filters.id) === opened}
+      onClose={() => { setOpened(null); setNewRecord(false); }} onSaved={update} />}
     {importOpen && <Dialog title={"Impor " + spec.title} onClose={() => setImportOpen(false)}>
       <ImportPanel name={name} spec={spec} onDone={() => update(null)} />
     </Dialog>}

@@ -88,6 +88,14 @@ Vercel Hobby dibatasi untuk penggunaan pribadi atau nonkomersial. Penggunaan ope
 - [Neon connection strings](https://neon.com/docs/connect/connect-from-any-app)
 - [Neon plans](https://neon.com/docs/introduction/plans)
 
+## Legalitas pelanggan dan Surat Tugas TKDN
+
+Dari **Pelanggan & Kontak**, gunakan **Edit profil**, **Alamat**, dan **File legalitas** pada baris perusahaan. Admin dan Business Development dapat menyimpan beberapa alamat per pelanggan dan mengelola register NIB, NPWP, akta, serta dokumen lainnya. Unggah PDF, JPG, atau PNG maksimal 2 MiB sebelum menandai dokumen sebagai terverifikasi. Unggahan baru menyimpan versi terdahulu dan mengembalikan status verifikasi.
+
+Dari order TKDN atau **Tim & Surat Tugas**, buka **Surat Tugas TKDN**. Admin dan Koordinator dapat mencatat satu surat untuk Opening Meeting dan satu untuk Verifikasi Lapangan pada setiap order. Tambahkan verifikator dari penugasan Assessor atau Verifikator pada order yang sama. Jam aktual dan FTE tetap dicatat melalui penugasan dan log aktivitas. Gunakan lampiran untuk menyimpan surat dari format resmi yang berlaku.
+
+Fitur ini memerlukan migrasi skema `0015`.
+
 ## Demo evaluasi menu
 
 Demo evaluasi memakai salinan snapshot BIU di PostgreSQL lokal dan contoh berlabel **DEMO**. Nilai order contoh memakai median nilai bersih invoice IDR yang tersedia per layanan, dengan median portofolio sebagai cadangan. Data historis dan sumber FTE berasal dari snapshot BIU. Akun evaluasi dibuat khusus untuk mode demo.

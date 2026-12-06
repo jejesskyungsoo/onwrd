@@ -1,9 +1,16 @@
 from datetime import timedelta
+from importlib import import_module
 from io import BytesIO
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import select, update
 
 from openpyxl import load_workbook
 
+from onwrd import schema as s
 from onwrd.common import local_today
+from onwrd.db import transaction
 
 from .test_onwrd import A, R, access, action, create, master, ok, order, workbook_bytes
 from .test_operational_review import stages_for
@@ -70,6 +77,22 @@ def test_register_schedule_and_order_finance_show_agreed_evidence(client):
                    issued_on=(today - timedelta(days=4)).isoformat(), expires_on=(today + timedelta(days=11)).isoformat())
     evergreen = create(client, "certificates", product_id=product["id"], number="QA-TANPA-MASA",
                        issued_on=today.isoformat(), validity="tanpa_masa_berlaku")
+    payload = b"%PDF-1.4\n%%EOF"
+    file = ok(client.post(f"/api/certificates/{dated['id']}/files", params={"version": dated["version"]},
+                          files={"file": ("hasil-uji.pdf", payload, "application/pdf")}), 201)
+    with transaction() as conn:
+        conn.execute(update(s.certificate).where(s.certificate.c.id == dated["id"]).values(order_id=None))
+        with Operations.context(MigrationContext.configure(conn)):
+            migration = import_module("migrations.versions.0015_customer_legal_task_letters")
+            migration.link_legacy_certificates()
+        assert conn.scalar(select(s.certificate.c.order_id).where(s.certificate.c.id == dated["id"])) == tracked["id"]
+
+    detail = ok(client.get(f"{R}certificates/{dated['id']}"))
+    assert detail["attachments"] == [{"id": file["id"], "filename": "hasil-uji.pdf", "size": len(payload)}]
+    assert client.get(f"/api/certificates/files/{file['id']}/download").content == payload
+    access(client, "bd")
+    assert "attachments" not in ok(client.get(f"{R}certificates/{dated['id']}"))
+    access(client, "admin")
     items = ok(client.get("/api/intelligence/results-register", params={"order_id": tracked["id"]}))["items"]
     assert [item["id"] for item in items] == [dated["id"], evergreen["id"]]
     assert items[0]["days_to_expiry"] == 11 and items[0]["company_address"] == "Kantor uji"

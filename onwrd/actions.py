@@ -3,10 +3,12 @@ from urllib.parse import quote
 import hashlib
 
 from fastapi import APIRouter, Body, Depends, File, UploadFile
+from pydantic import BaseModel, PositiveInt
 from fastapi.responses import Response
 from sqlalchemy import delete, func, select
 
 from . import schema as s
+from .access import visible
 from .auth import current_user
 from .common import as_json, fail, local_today, log, new_id, one, parse_field, required_text, serialize, policy_allows
 from .config import settings
@@ -271,18 +273,34 @@ def download_certificate(file_id: int, conn=Depends(connection), user=Depends(cu
 
 
 def supporting_parent(name, user, write=False):
-    foreign_keys = {"assignments": "assignment_id", "competencies": "competency_id"}
-    if name not in foreign_keys:
+    targets = {
+        "assignments": s.supporting_file.c.assignment_id,
+        "competencies": s.supporting_file.c.competency_id,
+        "customer_legal_documents": s.record_file.c.legal_document_id,
+        "task_letters": s.record_file.c.task_letter_id,
+    }
+    if name not in targets:
         fail("Jenis lampiran tidak tersedia.", 404)
-    return resource_for(name, user, write).table, s.supporting_file.c[foreign_keys[name]]
+    return resource_for(name, user, write).table, targets[name]
+
+
+def require_pdf_or_image(filename, content):
+    suffix = PurePath(filename).suffix.lower()
+    signatures = {
+        ".pdf": b"%PDF-", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff",
+        ".png": b"\x89PNG\r\n\x1a\n",
+    }
+    if len(filename) > 255 or suffix not in signatures or not content.startswith(signatures[suffix]):
+        fail("Unggah PDF, JPG, atau PNG yang valid dengan nama file maksimal 255 karakter.")
 
 
 @router.get("/supporting-files/{name}/{record_id}")
 def list_supporting_files(name: str, record_id: int, conn=Depends(connection), user=Depends(current_user)):
     parent, parent_key = supporting_parent(name, user)
     one(conn, parent, record_id)
-    file = s.supporting_file.c
-    rows = conn.execute(select(file.id, file.filename, file.size, file.created_at).where(
+    file = parent_key.table.c
+    metadata = [file.revision, file.uploaded_by] if parent_key.table is s.record_file else []
+    rows = conn.execute(select(file.id, file.filename, file.size, file.created_at, *metadata).where(
         parent_key == record_id,
     ).order_by(file.id.desc())).mappings()
     return as_json([dict(row) for row in rows])
@@ -292,14 +310,23 @@ def list_supporting_files(name: str, record_id: int, conn=Depends(connection), u
 def upload_supporting_file(name: str, record_id: int, version: int, file: UploadFile = File(), user=Depends(current_user)):
     parent, parent_key = supporting_parent(name, user, write=True)
     filename, content = attachment_contents(file)
+    table = parent_key.table
+    versioned = table is s.record_file
+    if versioned:
+        require_pdf_or_image(filename, content)
     with transaction() as conn:
         row = one(conn, parent, record_id, lock=True)
         check_version(row, {"version": version})
-        file_id = new_id(conn, s.supporting_file, {
+        values = {
             parent_key.name: record_id, "filename": filename, "content": content,
             "size": len(content), "sha256": hashlib.sha256(content).hexdigest(),
-        })
-        updated = update_row(conn, parent, row, {})
+        }
+        if versioned:
+            last_revision = conn.scalar(select(func.max(table.c.revision)).where(parent_key == record_id))
+            values.update(revision=(last_revision or 0) + 1, uploaded_by=user["username"])
+        file_id = new_id(conn, table, values)
+        changes = {"status": "belum_diverifikasi"} if parent is s.customer_legal_document else {}
+        updated = update_row(conn, parent, row, changes)
         log(conn, user["username"], "upload", name, record_id, detail={"attachment_id": file_id})
         return {"id": file_id, "version": updated["version"]}
 
@@ -308,7 +335,7 @@ def upload_supporting_file(name: str, record_id: int, version: int, file: Upload
 def download_supporting_file(name: str, record_id: int, file_id: int, conn=Depends(connection), user=Depends(current_user)):
     parent, parent_key = supporting_parent(name, user)
     one(conn, parent, record_id)
-    file = s.supporting_file.c
+    file = parent_key.table.c
     row = conn.execute(select(file.filename, file.content).where(
         file.id == file_id, parent_key == record_id,
     )).one_or_none()
@@ -317,6 +344,79 @@ def download_supporting_file(name: str, record_id: int, file_id: int, conn=Depen
     return Response(row.content, media_type="application/octet-stream", headers={
         "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row.filename, safe=""),
     })
+
+
+VERIFIER_ROLES = ("assessor", "asesor", "verifikator", "verifier")
+
+
+class VerifierChange(BaseModel):
+    assignment_id: PositiveInt
+    version: PositiveInt
+
+
+@router.get("/task-letters/{record_id}/verifiers")
+def task_letter_verifiers(record_id: int, conn=Depends(connection), user=Depends(current_user)):
+    resource_for("task_letters", user)
+    resource_for("assignments", user)
+    letter = one(conn, s.task_letter, record_id)
+    a, e, m = s.assignment.c, s.employee.c, s.task_letter_verifier.c
+    members = conn.execute(select(a.id, a.employee_id, e.name, a.assignment_role, a.status).join(
+        s.task_letter_verifier, m.assignment_id == a.id,
+    ).join(s.employee, e.id == a.employee_id).where(m.task_letter_id == record_id, visible(s.assignment))
+        .order_by(e.name, a.id)).mappings()
+    selected = [dict(row) for row in members]
+    current_employees = select(a.employee_id).join(
+        s.task_letter_verifier, m.assignment_id == a.id,
+    ).where(m.task_letter_id == record_id)
+    candidates = conn.execute(select(a.id, e.name, a.assignment_role, a.status, a.start_on, a.end_on).join(
+        s.employee, e.id == a.employee_id,
+    ).where(
+        a.order_id == letter["order_id"], a.archived.is_(False), e.archived.is_(False),
+        func.lower(func.trim(a.assignment_role)).in_(VERIFIER_ROLES),
+        a.employee_id.not_in(current_employees), visible(s.assignment),
+    ).order_by(e.name, a.start_on, a.id)).mappings()
+    return as_json({"selected": selected, "candidates": [dict(row) for row in candidates]})
+
+
+@router.post("/task-letters/{record_id}/verifiers", status_code=201)
+def add_task_letter_verifier(record_id: int, body: VerifierChange, user=Depends(current_user)):
+    resource_for("task_letters", user, True)
+    resource_for("assignments", user)
+    with transaction() as conn:
+        letter = one(conn, s.task_letter, record_id, lock=True)
+        check_version(letter, {"version": body.version})
+        assignment = one(conn, s.assignment, body.assignment_id, lock=True)
+        if assignment["order_id"] != letter["order_id"] or assignment["assignment_role"].strip().casefold() not in VERIFIER_ROLES:
+            fail("Pilih penugasan Assessor atau Verifikator dari order yang sama.")
+        one(conn, s.employee, assignment["employee_id"])
+        a, m = s.assignment.c, s.task_letter_verifier.c
+        if conn.scalar(select(a.id).join(s.task_letter_verifier, m.assignment_id == a.id).where(
+            m.task_letter_id == record_id, a.employee_id == assignment["employee_id"],
+        )) is not None:
+            fail("Personel sudah tercantum pada surat ini.", 409)
+        conn.execute(s.task_letter_verifier.insert().values(task_letter_id=record_id, assignment_id=body.assignment_id))
+        updated = update_row(conn, s.task_letter, letter, {})
+        log(conn, user["username"], "add-verifier", "task_letters", record_id, detail={"assignment_id": body.assignment_id})
+        return {"version": updated["version"]}
+
+
+@router.delete("/task-letters/{record_id}/verifiers/{assignment_id}")
+def remove_task_letter_verifier(record_id: int, assignment_id: int, version: int, user=Depends(current_user)):
+    resource_for("task_letters", user, True)
+    resource_for("assignments", user)
+    with transaction() as conn:
+        letter = one(conn, s.task_letter, record_id, lock=True)
+        check_version(letter, {"version": version})
+        one(conn, s.assignment, assignment_id, include_archived=True)
+        m = s.task_letter_verifier.c
+        removed = conn.execute(delete(s.task_letter_verifier).where(
+            m.task_letter_id == record_id, m.assignment_id == assignment_id,
+        ))
+        if removed.rowcount != 1:
+            fail("Verifikator tidak tercantum pada surat ini.", 404)
+        updated = update_row(conn, s.task_letter, letter, {})
+        log(conn, user["username"], "remove-verifier", "task_letters", record_id, detail={"assignment_id": assignment_id})
+        return {"version": updated["version"]}
 
 
 @router.post("/demo/reset")

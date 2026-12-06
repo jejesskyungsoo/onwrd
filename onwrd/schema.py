@@ -152,6 +152,16 @@ customer = resource("customers", "Pelanggan", "name", [
     ref("owner_id", "Penanggung jawab akun", "employees"),
     f("kbli", "Kode KBLI"), f("group_name", "Grup perusahaan tervalidasi"),
 ], write="admin bd")
+customer_legal_document = resource("customer_legal_documents", "File legalitas pelanggan", "title", [
+    ref("customer_id", "Pelanggan", "customers", required=True),
+    choice("kind", "Jenis dokumen", "NIB|NPWP|Akta|Lainnya", required=True),
+    f("title", "Judul dokumen", required=True),
+    f("issued_on", "Tanggal terbit", "date"),
+    f("source_ref", "Referensi sumber"),
+    choice("status", "Status verifikasi", "belum_diverifikasi|terverifikasi", required=True,
+           default="belum_diverifikasi"),
+], read="admin bd", write="admin bd", period="issued_on")
+
 contact = resource("contacts", "Kontak pelanggan", "name", [
     ref("customer_id", "Pelanggan", "customers", required=True),
     f("name", "Nama", required=True), f("email", "Email"), f("phone", "Telepon"),
@@ -415,6 +425,39 @@ assignment = resource("assignments", "Penugasan & ST", "letter_no", [
     f("worked_on", "Mulai dikerjakan secara aktual", "date", editable=False, index=True),
     choice("status", "Status", "draf|disetujui|berakhir", required=True, default="draf", editable=False),
 ], read=OPS, write=COORD, period="start_on")
+task_letter = resource("task_letters", "Surat Tugas TKDN", "letter_no", [
+    ref("order_id", "Order TKDN", "orders", required=True),
+    choice("phase", "Kegiatan", "Opening Meeting|Verifikasi Lapangan", required=True),
+    f("letter_no", "Nomor Surat Tugas", required=True),
+    f("subject", "Perihal", required=True),
+    f("issued_on", "Tanggal surat", "date", required=True),
+    f("start_on", "Mulai kegiatan", "date", required=True, index=True),
+    f("end_on", "Selesai kegiatan", "date", required=True),
+], read=OPS, write=COORD, period="start_on", archive=False, unique=(("order_id", "phase"),))
+
+task_letter_verifier = Table(
+    "task_letter_verifiers", metadata,
+    Column("task_letter_id", ForeignKey("task_letters.id", ondelete="RESTRICT"), primary_key=True),
+    Column("assignment_id", ForeignKey("assignments.id", ondelete="RESTRICT"), primary_key=True, index=True),
+)
+
+record_file = Table(
+    "record_files", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("legal_document_id", ForeignKey("customer_legal_documents.id", ondelete="RESTRICT")),
+    Column("task_letter_id", ForeignKey("task_letters.id", ondelete="RESTRICT")),
+    Column("revision", Integer, nullable=False),
+    Column("filename", String(255), nullable=False),
+    Column("size", Integer, nullable=False),
+    Column("sha256", String(64), nullable=False),
+    Column("content", LargeBinary, nullable=False),
+    Column("uploaded_by", String(255), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, default=utcnow),
+    CheckConstraint("(legal_document_id IS NULL) <> (task_letter_id IS NULL)", name="record_file_parent"),
+    UniqueConstraint("legal_document_id", "revision"),
+    UniqueConstraint("task_letter_id", "revision"),
+)
+
 supporting_file = Table(
     "supporting_files", metadata,
     Column("id", Integer, primary_key=True),

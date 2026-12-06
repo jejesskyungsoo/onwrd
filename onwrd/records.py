@@ -123,6 +123,13 @@ def validate(conn, r, data, changes, old):
             fail("Pilih unit sesuai cakupan akun.", 403)
         if scope.get("scope_portfolio_id") and data.get("portfolio_id") != scope["scope_portfolio_id"]:
             fail("Pilih portofolio sesuai cakupan akun.", 403)
+    if table is s.customer_legal_document:
+        if old and any(data[key] != old[key] for key in ("customer_id", "kind")):
+            fail("Pelanggan dan jenis dokumen tetap mengikuti register asal.", 409)
+        if data["status"] == "terverifikasi" and (not old or conn.scalar(
+            select(s.record_file.c.id).where(s.record_file.c.legal_document_id == old["id"]).limit(1)
+        ) is None):
+            fail("Unggah file sebelum memverifikasi dokumen.")
     validate_ops(conn, table, data, old)
     validate_finance(conn, table, data, old)
 
@@ -373,6 +380,12 @@ def detail(name: str, record_id: int, user=Depends(current_user), conn=Depends(c
     if r.table is s.certificate and row["order_id"] is None and row["product_id"]:
         row = dict(row, order_id=conn.scalar(select(result_order_id()).where(s.certificate.c.id == record_id)))
     result = {"item": serialize(r, row), "labels": find_labels(conn, r, [row])}
+    if r.table is s.certificate and can_access(s.RESOURCES["certificate_files"], user):
+        files = s.certificate_file.c
+        rows = conn.execute(select(files.id, files.filename, files.size).where(
+            files.certificate_id == record_id, visible(s.certificate_file),
+        ).order_by(files.id.desc())).mappings()
+        result["attachments"] = [dict(file) for file in rows]
     if r.table is s.order:
         result["uses_siinas"] = order_uses_siinas(conn, row)
         result["competency_requirements"] = order_requirements(conn, record_id)
@@ -455,6 +468,10 @@ def archive_record(name: str, record_id: int, data: dict = Body(), user=Depends(
             require_draft_workflow(conn, row["workflow_id"])
         if (table is s.revenue_actual and row["status"] == "diakui") or (table is s.project_cost and row["status"] == "divalidasi"):
             fail("Transaksi yang telah diakui dikoreksi melalui penyesuaian tercatat.", 409)
+        if table is s.assignment and row["status"] == "draf" and conn.scalar(select(
+            s.task_letter_verifier.c.assignment_id,
+        ).where(s.task_letter_verifier.c.assignment_id == record_id).limit(1)) is not None:
+            fail("Lepaskan penugasan dari Surat Tugas TKDN sebelum mengarsipkannya.", 409)
         if table is s.assignment and row["status"] == "disetujui":
             fail("Akhiri penugasan sebelum mengarsipkannya.", 409)
         if table is s.workload_estimate and conn.scalar(select(s.workload_allocation.c.id).where(

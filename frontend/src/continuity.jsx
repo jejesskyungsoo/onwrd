@@ -15,6 +15,25 @@ function refLink(label, page, filters) {
   return <a className="text-link" href={link(page, filters)}>{label}</a>;
 }
 
+export function CustomerRecordActions({ customer, resources }) {
+  if (customer.archived) return null;
+  const filter = { f_customer_id: customer.id };
+  const edit = resources.customers?.writable;
+  const location = resources.customer_sites;
+  const legal = resources.customer_legal_documents;
+  return <div className="button-row">
+    {edit && <a className="text-link" href={link("order-commercial", {
+      tab: "customers", id: customer.id, edit: 1,
+    })}>Edit profil</a>}
+    {location && <a className="text-link" href={link(location.writable ? "order-commercial" : "customers", {
+      tab: "customer_sites", ...filter,
+    })}>Alamat</a>}
+    {legal && <a className="text-link" href={link(legal.writable ? "order-commercial" : "customers", {
+      tab: "customer_legal_documents", ...filter,
+    })}>File legalitas</a>}
+  </div>;
+}
+
 export function CustomerProfile({ initialId, resources }) {
   const [person, setPerson] = useState(initialId || "");
   const { data, error, loading } = useRequest(person ? "/intelligence/customers/" + person + "/profile" : null);
@@ -24,6 +43,7 @@ export function CustomerProfile({ initialId, resources }) {
     {error ? <Banner tone="error">{error}</Banner> : loading ? <Loading /> : !data ? <Empty title="Pilih perusahaan" /> : <>
       <section className="card panel stack">
         <h2>{data.customer.name}</h2>
+        <CustomerRecordActions customer={data.customer} resources={resources} />
         <dl className="record-detail">
           <div><dt>ID ONWRD</dt><dd>{data.customer.id}</dd></div>
           <div><dt>Sektor</dt><dd>{data.customer.sector || "Belum tercatat"}</dd></div>

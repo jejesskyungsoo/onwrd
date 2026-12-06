@@ -126,7 +126,9 @@ export function OrderFinanceOverview({ route, resources }) {
 }
 
 export function SupportingFiles({ name, row, writable, onSaved, revision }) {
-  const label = name === "assignments" ? "Surat Tugas" : "Bukti kompetensi";
+  const label = { assignments: "Surat Tugas", competencies: "Bukti kompetensi",
+    customer_legal_documents: "legalitas", task_letters: "Surat Tugas TKDN" }[name];
+  const versioned = ["customer_legal_documents", "task_letters"].includes(name);
   const endpoint = "/supporting-files/" + name + "/" + row.id;
   const { data, error, loading } = useRequest(endpoint, revision);
   const [file, setFile] = useState(null);
@@ -160,10 +162,14 @@ export function SupportingFiles({ name, row, writable, onSaved, revision }) {
     {message && <Banner tone="success">{message}</Banner>}
     {loading && !data ? <Loading /> : data?.length ? <ul className="attachment-list">
       {data.map(item => <li key={item.id}><a className="text-link" href={"/api" + endpoint + "/" + item.id + "/download"} download>
-        {item.filename}</a><small>{date(item.created_at)} · {number(item.size / 1024)} KB</small></li>)}
+        {item.filename}</a><small>{item.revision && "Versi " + item.revision + " · "}
+          {date(item.created_at)} · {number(item.size / 1024)} KB{item.uploaded_by && " · " + item.uploaded_by}</small></li>)}
     </ul> : !error && <p className="muted">Belum ada lampiran.</p>}
     {writable && <form className="button-row evidence-upload" onSubmit={upload}>
-      <Field label={"File " + label}><input type="file" required onChange={event => setFile(event.target.files[0] || null)} /></Field>
+      <Field label={versioned ? "File PDF, JPG, atau PNG (maks. 2 MiB)" : "File " + label}>
+        <input type="file" required accept={versioned ? ".pdf,.jpg,.jpeg,.png" : undefined}
+          onChange={event => setFile(event.target.files[0] || null)} />
+      </Field>
       <button className="button secondary" disabled={!file || saving}>{saving ? "Mengunggah…" : "Unggah " + label}</button>
     </form>}
   </section>;

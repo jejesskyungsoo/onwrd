@@ -96,6 +96,83 @@ test("commercial input updates the read-only customer and pipeline menus", async
   await expect(page.getByRole("button", { name: "Tambah", exact: true })).toBeVisible();
 });
 
+test("customer shortcuts and phase-specific TKDN letters work in the application", async ({ page }) => {
+  test.setTimeout(60000);
+  test.skip(real, "This workflow creates records in the disposable browser database.");
+  await login(page);
+  const create = async (name, data) => {
+    const response = await page.request.post("/api/records/" + name, { data });
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  };
+  const customer = await create("customers", { name: "Legalitas Surat Tugas Browser QA" });
+  await page.goto("/#/customers");
+  await page.getByLabel("Cari record").fill(customer.name);
+  const customerRow = page.getByRole("row").filter({ hasText: customer.name });
+  await customerRow.getByRole("link", { name: "Edit profil", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Alamat perusahaan", { exact: true }).fill("Kantor uji");
+  await dialog.getByRole("button", { name: "Simpan", exact: true }).click();
+  await expect(dialog.getByText("Kantor uji", { exact: true })).toBeVisible();
+  await dialog.getByRole("link", { name: "Alamat", exact: true }).click();
+  await page.getByRole("button", { name: "Tambah", exact: true }).click();
+  await dialog.getByLabel("Nama lokasi").fill("Pabrik uji");
+  await dialog.getByLabel("Jenis lokasi").selectOption("pabrik");
+  await dialog.getByRole("button", { name: "Simpan", exact: true }).click();
+  await expect(dialog.getByText("Pabrik uji", { exact: true }).first()).toBeVisible();
+  await dialog.getByRole("button", { name: "Tutup", exact: true }).click();
+  await page.getByRole("link", { name: "File legalitas", exact: true }).click();
+  await page.getByRole("button", { name: "Tambah", exact: true }).click();
+  await dialog.getByLabel("Jenis dokumen").selectOption("NIB");
+  await dialog.getByLabel("Judul dokumen").fill("NIB uji");
+  await dialog.getByRole("button", { name: "Simpan", exact: true }).click();
+  await dialog.getByLabel(/File PDF, JPG/).setInputFiles({
+    name: "uji.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\n%%EOF"),
+  });
+  await dialog.getByRole("button", { name: "Unggah legalitas" }).click();
+  const attachment = dialog.getByRole("link", { name: "uji.pdf" });
+  await expect(attachment).toBeVisible();
+  const downloaded = page.waitForEvent("download");
+  await attachment.click();
+  expect((await downloaded).suggestedFilename()).toBe("uji.pdf");
+
+  const lookup = await page.request.get("/api/records/portfolios?f_code=PIK");
+  const pid = (await lookup.json()).items[0].id;
+  const available = await page.request.get("/api/records/services?f_code=PIK-TKDN");
+  const service = (await available.json()).items[0] || await create("services", {
+    name: "TKDN pilot browser", code: "PIK-TKDN", portfolio_id: pid, requires_application: true,
+  });
+  const order = await create("orders", {
+    erp_no: "QA-SURAT-01", title: "Order Surat Tugas Browser", service_id: service.id,
+    portfolio_id: pid, customer_id: customer.id,
+  });
+  const person = await create("employees", { name: "Verifikator Browser QA" });
+  const dates = { start_on: "2026-08-17", end_on: "2026-08-18" };
+  await create("assignments", { order_id: order.id, employee_id: person.id, assignment_role: "Assessor", ...dates });
+  await create("task_letters", {
+    order_id: order.id, phase: "Verifikasi Lapangan", issued_on: dates.start_on,
+    letter_no: "VL-BROWSER", subject: "Verifikasi lapangan uji", ...dates,
+  });
+  await page.goto("/#/orders?id=" + order.id);
+  await dialog.getByRole("link", { name: "Surat Tugas TKDN", exact: true }).click();
+  await page.getByRole("button", { name: "Tambah", exact: true }).click();
+  await dialog.getByRole("combobox", { name: "Kegiatan", exact: true }).selectOption("Opening Meeting");
+  await dialog.getByLabel("Nomor Surat Tugas").fill("OM-BROWSER");
+  await dialog.getByLabel("Perihal").fill("Opening meeting uji");
+  await dialog.getByLabel("Tanggal surat").fill(dates.start_on);
+  await dialog.getByLabel("Mulai kegiatan").fill(dates.start_on);
+  await dialog.getByLabel("Selesai kegiatan").fill(dates.end_on);
+  await dialog.getByRole("button", { name: "Simpan", exact: true }).click();
+  const selection = dialog.getByLabel("Penugasan verifikator");
+  await expect(selection.locator("option")).toHaveCount(2);
+  await selection.selectOption({ index: 1 });
+  await dialog.getByRole("button", { name: "Tambah verifikator" }).click();
+  await expect(dialog.getByText("Verifikator Browser QA · Assessor")).toBeVisible();
+  await dialog.getByRole("button", { name: "Tutup", exact: true }).click();
+  await expect(page.getByRole("row").filter({ hasText: "OM-BROWSER" })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "VL-BROWSER" })).toBeVisible();
+});
+
 test("mobile layout and navigation", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);

@@ -67,6 +67,13 @@ def visible(table, user=None):
     resource = s.RESOURCES.get(table.name)
     if principal and resource and not policy_allows(resource, principal):
         return false()
+    if table in (s.customer_legal_document, s.task_letter):
+        parent, key = (s.customer, "customer_id") if table is s.customer_legal_document else (s.order, "order_id")
+        if principal and not can_access(s.RESOURCES[parent.name], principal):
+            return false()
+        return exists(select(parent.c.id).where(
+            parent.c.id == table.c[key], parent.c.archived.is_(False), visible(parent, principal),
+        ).correlate_except(parent))
     if table is s.action_item:
         if principal is None:
             return true()

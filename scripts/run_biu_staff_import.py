@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import NullPool
 
@@ -42,8 +42,9 @@ def main():
                 conn.exec_driver_sql("PRAGMA foreign_keys = ON")
                 conn.commit()
             with conn.begin() as tx:
-                if conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() != "0014":
-                    raise ValueError("Terapkan migrasi ONWRD 0014 pada database uji terlebih dahulu.")
+                roster_columns = {"biu_roster", "staff_portfolio", "service_area"}
+                if not roster_columns <= {column["name"] for column in inspect(conn).get_columns("employees")}:
+                    raise ValueError("Terapkan migrasi ONWRD 0014 atau yang lebih baru pada database uji.")
                 report = apply_staff_bundle(conn, bundle)
                 if not args.apply:
                     tx.rollback()
