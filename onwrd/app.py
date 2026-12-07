@@ -5,7 +5,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from . import actions, actual_workload, analytics, auth, capacity, commercial, continuity, excel_api, forecast, governance, personnel, records, schema as s, workload_fte
+from . import actions, actual_workload, analytics, auth, capacity, commercial, continuity, excel_api, forecast, governance, personnel, personnel_history, records, schema as s, workload_fte
 from .access import visible
 from .order_finance import billing_for_orders
 from .biu import invoice_issued, operational_position, order_number, order_period, position, progress_state, result_order_id
@@ -232,7 +232,7 @@ def checklist(user=Depends(auth.current_user), conn=Depends(connection)):
 
 
 for route in (auth.router, records.router, actions.router, analytics.router, personnel.router,
-              actual_workload.router, capacity.router, continuity.router, commercial.router, forecast.router, governance.router, workload_fte.router, excel_api.router):
+              actual_workload.router, capacity.router, continuity.router, commercial.router, forecast.router, governance.router, workload_fte.router, personnel_history.router, excel_api.router):
     api.include_router(route)
 app.include_router(api)
 dist = ROOT / "frontend" / "dist"

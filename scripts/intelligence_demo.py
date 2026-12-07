@@ -22,12 +22,12 @@ SEED = sha256(b"onwrd-intelligence-demo-v1").hexdigest()
 
 def configure():
     LOCAL.mkdir(exist_ok=True)
-    if not DATABASE.resolve().is_relative_to(ROOT / ".local") or CREDENTIALS.is_symlink():
+    if DATABASE.is_symlink() or not DATABASE.resolve().is_relative_to(LOCAL) or CREDENTIALS.is_symlink():
         raise ValueError("Direktori demo atau lokasi kredensial di luar penyimpanan lokal proyek.")
     demo_url = "sqlite:///" + DATABASE.resolve().as_posix()
     os.environ.update(
         ONWRD_ENV="local", ONWRD_DATASET="demo", ONWRD_ALLOW_REMOTE_IMPORT="false",
-        ONWRD_BROWSER_DEMO_IMPORT="true",
+        ONWRD_BROWSER_DEMO_IMPORT="true", ONWRD_SYNTHETIC_DEMO="true",
         DATABASE_URL="sqlite:///" + (LOCAL / "unused-demo-main.sqlite").as_posix(),
         DEMO_DATABASE_URL=demo_url, DIRECT_DEMO_DATABASE_URL=demo_url,
     )
@@ -141,6 +141,9 @@ def main():
     if not CREDENTIALS.exists():
         admin(LOGIN, secrets.token_urlsafe(24), automatic=True, credential_file=CREDENTIALS)
     seed()
+    from scripts.intelligence_demo_corrections import prepare_corrections
+
+    prepare_corrections(os.environ.pop("ONWRD_DEMO_VIEWER_PASSWORD", None))
     print(f"DEMO | Kredensial lokal: {CREDENTIALS.relative_to(ROOT)}")
     if not args.prepare:
         print(f"DEMO | http://127.0.0.1:{args.port}/")

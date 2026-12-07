@@ -8,7 +8,15 @@ from sqlalchemy import insert, select
 from sqlalchemy.sql.sqltypes import Numeric
 
 from .access import visible
+from .config import settings
 from .schema import RESOURCES, audit
+
+DEMO_VIEWER_RECORDS = frozenset({
+    "activities", "assignments", "calendar_days", "certificate_files", "certificates",
+    "competencies", "contacts", "customer_legal_documents", "customer_sites", "customers",
+    "employees", "fte_observations", "industry_sectors", "orders", "org_units",
+    "prospects", "services", "task_letters", "training_records", "workload_estimates",
+})
 
 
 def local_today():
@@ -38,7 +46,11 @@ def policy_allows(resource, user, write=False):
 
 def can_access(resource, user, write=False):
     roles = resource.writers if write else resource.readers
-    return user["role"] in roles and policy_allows(resource, user, write)
+    demo_reader = (
+        not write and user["role"] == "viewer" and resource.table.name in DEMO_VIEWER_RECORDS
+        and settings().synthetic_demo
+    )
+    return (user["role"] in roles or demo_reader) and policy_allows(resource, user, write)
 
 
 def allowed(resource, user, write=False):

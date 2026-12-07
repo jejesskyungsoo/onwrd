@@ -1,10 +1,47 @@
 import { useState } from "react";
 import { ArrowUpRight, CalendarDays, Clock3, FileSpreadsheet, Link2, RotateCcw, Search, UsersRound } from "lucide-react";
-import { link, month, number, query, useRequest } from "./api";
+import { date, link, month, number, query, useRequest } from "./api";
 import { Banner, Empty, Field, Loading } from "./ui";
 
 const longMonth = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric", timeZone: "Asia/Jakarta" });
 const periodName = value => value ? longMonth.format(new Date(value + "T00:00:00+07:00")) : "Periode belum tersedia";
+
+export function PersonnelFteHistory({ personId, revision, canOpenOrders }) {
+  const limit = 10;
+  const [offset, setOffset] = useState(0);
+  const { data, loading, error } = useRequest("/analytics/personnel-fte/history/" + personId + query({ limit, offset }), revision);
+  return <section className="related stack">
+    <h3>Riwayat pekerjaan FTE TKDN</h3>
+    {error && <Banner tone="error">{error}</Banner>}
+    {loading && !data ? <Loading /> : data && !data.total ? <Empty title="Belum ada riwayat FTE workbook" /> : data && <>
+      <div className="inline-summary">
+        <span>Order tercatat <strong>{number(data.orders)}</strong></span>
+        {data.without_erp > 0 && <span>Baris tanpa nomor order <strong>{number(data.without_erp)}</strong></span>}
+        {data.workbook_hours != null && <span>Jam workbook <strong>{number(data.workbook_hours)}</strong></span>}
+      </div>
+      <div className="table-scroll"><table className="data-table">
+        <thead><tr>{["No. order", "Pelanggan", "Pekerjaan", "Periode FTE", "Perkiraan tanggal penugasan", "No. surat sumber"].map(title =>
+          <th key={title} scope="col">{title}</th>)}</tr></thead>
+        <tbody>{data.items.map((row, i) => <tr key={row.erp_no ?? i}>
+          <td>{row.order_id && canOpenOrders ? <a className="text-link" href={link("orders", { id: row.order_id })}>{row.erp_no}</a> : row.erp_no}</td>
+          <td>{row.customer}</td><td>{row.work}</td>
+          <td>{row.periods.map(period => month(period.slice(0, 7))).join(", ")}</td>
+          <td>{row.assigned_on && date(row.assigned_on)}</td><td>{row.letter_no}</td>
+        </tr>)}</tbody>
+      </table></div>
+      {data.total > limit && <footer className="table-footer">
+        <span>{number(offset + 1)}–{number(Math.min(offset + limit, data.total))} dari {number(data.total)}</span>
+        <div className="button-row">
+          <button type="button" className="button secondary" disabled={loading || offset === 0}
+            onClick={() => setOffset(offset - limit)}>Sebelumnya</button>
+          <button type="button" className="button secondary" disabled={loading || offset + limit >= data.total}
+            onClick={() => setOffset(offset + limit)}>Berikutnya</button>
+        </div>
+      </footer>}
+      <a className="text-link" href={link("workload", { tab: "fte_observations", f_employee_id: personId })}>Lihat baris workbook FTE</a>
+    </>}
+  </section>;
+}
 
 function FteMetric({ icon: Icon, title, value, detail, tone }) {
   return <div className="card fte-metric">

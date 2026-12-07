@@ -420,11 +420,14 @@ assignment = resource("assignments", "Penugasan & ST", "letter_no", [
     ref("employee_id", "Personel", "employees", required=True),
     f("assignment_role", "Peran", required=True), f("letter_no", "Nomor ST"),
     f("start_on", "Tanggal mulai", "date", required=True, index=True),
-    f("end_on", "Tanggal berakhir", "date", required=True),
+    f("end_on", "Tanggal berakhir", "date"),
     f("estimated_hours", "Estimasi jam", "number"),
     f("worked_on", "Mulai dikerjakan secara aktual", "date", editable=False, index=True),
     choice("status", "Status", "draf|disetujui|berakhir", required=True, default="draf", editable=False),
 ], read=OPS, write=COORD, period="start_on")
+assignment.append_constraint(CheckConstraint(
+    "status = 'draf' OR end_on IS NOT NULL", name="approved_assignment_has_end",
+))
 task_letter = resource("task_letters", "Surat Tugas TKDN", "letter_no", [
     ref("order_id", "Order TKDN", "orders", required=True),
     choice("phase", "Kegiatan", "Opening Meeting|Verifikasi Lapangan", required=True),

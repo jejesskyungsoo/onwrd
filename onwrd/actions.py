@@ -79,6 +79,8 @@ def dispatch(conn, table, row, action, body, reason, actor):
                 fail("Tanggal aktual harus berada dalam periode ST yang sudah berjalan.")
             return {"worked_on": day}, True
         if action == "approve" and row["status"] == "draf":
+            if row["end_on"] is None:
+                fail("Lengkapi tanggal berakhir sebelum menyetujui penugasan.", 409)
             checks = assignment_check(conn, row, lock=True)
             validate_st_role(conn, one(conn, s.order, row["order_id"]), row["employee_id"], row["assignment_role"])
             if checks["missing"]:

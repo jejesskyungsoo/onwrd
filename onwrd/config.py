@@ -61,6 +61,15 @@ class Settings:
         self.migration_url = normalize_url(direct) if direct else self.database_url
 
     @property
+    def synthetic_demo(self):
+        demo_db = self.local_dir / "intelligence-demo.sqlite"
+        return (
+            self.demo and not self.production and flag("ONWRD_SYNTHETIC_DEMO")
+            and self.database_url.get_backend_name() == "sqlite" and not demo_db.is_symlink()
+            and Path(self.database_url.database).resolve() == demo_db.resolve()
+        )
+
+    @property
     def local_database(self):
         return self.database_url.get_backend_name() == "sqlite" or self.database_url.host in {
             "localhost", "127.0.0.1", "::1",

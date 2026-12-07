@@ -5,7 +5,7 @@ from onwrd import schema as s
 from onwrd.biu_import import DATASET
 from onwrd.common import new_id
 from onwrd.db import transaction
-from tests.test_onwrd import access, create, master, ok, order
+from tests.test_onwrd import access, action, create, edit, master, ok, order
 
 API = "/api/analytics/personnel-fte"
 
@@ -108,3 +108,61 @@ def test_biu_staff_workbook_counts_shared_orders_and_preserves_actual_hours(clie
     directory = ok(client.get("/api/records/employees", params={"biu_staff": "true"}))
     assert [item["id"] for item in directory["items"]] == [member["id"]]
     assert ok(client.get(f"/api/records/employees/{unrelated['id']}"))["item"]["archived"] is False
+
+
+def test_personnel_history_uses_company_letters_and_leaves_ambiguous_dates_empty(client):
+    person = create(client, "employees", name="Surveyor riwayat QA")
+    refs = master(client, "PIK-TKDN")
+    customer = create(client, "customers", name="PT. Sumber Berbeda QA")
+    ids = ("99999999900003", "99999999900004", "99999999900005")
+    jobs = [create(client, "orders", title="Pekerjaan histori QA", erp_no=erp,
+                   portfolio_id=refs[0], service_id=refs[1], customer_id=cid)
+            for erp, cid in zip(ids, (refs[2], customer["id"], customer["id"]))]
+    with transaction() as conn:
+        run = new_id(conn, s.imports, {"dataset": DATASET, "filename": "qa.xlsx", "sha256": "history-qa", "summary": {}})
+        source = [(0, "PT Pelanggan uji", 10), (0, "Pelanggan uji", 11),
+                  (1, "Sumber Berbeda QA", 10), (2, "Sumber Berbeda QA", 10), (None, None, None)]
+        for i, (key, company, month_number) in enumerate(source):
+            observation = new_id(conn, s.fte_observation, {
+                "source_key": f"hist-{i}", "import_id": run, "source_row": i + 3,
+                "employee_id": person["id"], "source_person": person["name"],
+                "source_orders": ids[key] if key is not None else None, "source_customer": company,
+                "month": date(2026, month_number, 1) if month_number else None,
+                "work": "Lingkup sumber", "basis": "workbook", "hours": 8,
+            })
+            if key is not None:
+                conn.execute(s.fte_order_link.insert().values(observation_id=observation, order_id=jobs[key]["id"]))
+        for i, (recipient, day, subject) in enumerate((
+            ("PT. PELANGGAN UJI", "2026-10-05", "Survey TKDN"),
+            ("Pelanggan uji", "2026-10-02", "Opening Meeting"),
+            ("PT Sumber Berbeda QA", "2026-10-12", "Survey TKDN"),
+        )):
+            new_id(conn, s.source_reference, {
+                "source_key": f"qa-letter-{i}", "dataset": "biu-tkdn-nomor-surat", "sheet": "TKDN",
+                "row_no": i + 4, "label": f"QA-{i}", "source_data": {
+                    "recipient": recipient, "letter_date": day, "letter_no": f"QA-{i}", "subject": subject,
+                },
+            })
+
+    counts = ok(client.get(API + "/order-counts", params={"employee_id": person["id"]}))
+    assert counts[str(person["id"])] == {"orders": 3, "without_erp": 1}
+    endpoint = API + f"/history/{person['id']}"
+    result = ok(client.get(endpoint))
+    assert result["orders"] == 3 and result["total"] == 4 and Decimal(result["workbook_hours"]) == 40
+    rows = {row["erp_no"]: row for row in result["items"]}
+    assert rows[ids[0]]["assigned_on"] == "2026-10-05"
+    assert rows[ids[0]]["periods"] == ["2026-10-01", "2026-11-01"]
+    assert rows[ids[0]]["letter_no"] == "QA-0"
+    assert all(rows[key]["assigned_on"] is None for key in (*ids[1:], None))
+    assert rows[None]["customer"] is None and rows[None]["periods"] == []
+
+    draft = create(client, "assignments", order_id=jobs[0]["id"], employee_id=person["id"],
+                   assignment_role="Surveyor", start_on="2026-10-05", letter_no="QA-0")
+    assert draft["end_on"] is None
+    assert ok(client.get(f"/api/assignments/{draft['id']}/check"))["period_complete"] is False
+    decision = f"/api/records/assignments/{draft['id']}/actions/approve"
+    assert client.post(decision, json={"version": draft["version"]}).status_code == 409
+    complete = edit(client, "assignments", draft, end_on="2026-10-06")
+    assert action(client, "assignments", complete, "approve")["status"] == "disetujui"
+    access(client, "finance")
+    assert client.get(endpoint).status_code == 403

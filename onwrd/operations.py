@@ -190,6 +190,8 @@ def validate_ops(conn, table, r, old):
         st = one(conn, assignment, r["assignment_id"])
         if st["order_id"] != estimate["order_id"]:
             fail("Penugasan dan estimasi harus berasal dari order yang sama.")
+        if st["end_on"] is None:
+            fail("Lengkapi tanggal berakhir penugasan sebelum mengisi alokasi.", 409)
         if not max(st["start_on"], estimate["start_on"]) <= r["work_day"] <= min(st["end_on"], estimate["end_on"]):
             fail("Hari alokasi harus berada pada periode estimasi dan ST.")
         a = s.workload_allocation.c
@@ -575,6 +577,9 @@ def has_issued_result(conn, parent):
 def assignment_check(conn, row, lock=False):
     linked = one(conn, order, row["order_id"], lock=lock)
     person = one(conn, employee, row["employee_id"], lock=lock)
+    if row["end_on"] is None:
+        return {"period_complete": False, "missing": [], "conflicts": [], "daily_hours": 8,
+                "remaining": None, "over_capacity": False}
     assigned_product = None
     if row["product_id"]:
         scope_product = one(conn, product, row["product_id"], include_archived=True)
@@ -602,7 +607,7 @@ def assignment_check(conn, row, lock=False):
     ))
     remaining = capacity - (existing_plans or 0) if capacity is not None else None
     return {
-        "missing": missing, "conflicts": [dict(r) for r in overlap], "daily_hours": 8,
+        "period_complete": True, "missing": missing, "conflicts": [dict(r) for r in overlap], "daily_hours": 8,
         "remaining": remaining, "over_capacity": remaining is not None and row["estimated_hours"] is not None
         and row["estimated_hours"] > remaining,
     }

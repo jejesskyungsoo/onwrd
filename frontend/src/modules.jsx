@@ -13,6 +13,7 @@ import { CustomerAnalytics, MarketMap, PipelineSummary, ServiceMatrix } from "./
 import { DataQuality } from "./governance";
 import { OrderFinanceOverview, ResultsRegister, SupportingFiles } from "./order-views";
 import { TaskLetterVerifiers } from "./task-letters";
+import { PersonnelFteHistory } from "./fte-workload";
 
 const columns = {
   action_items: ["alert_type", "reason", "priority", "owner_id", "due_on", "status"],
@@ -25,7 +26,7 @@ const columns = {
   assignments: ["letter_no", "employee_id", "order_id", "assignment_role", "start_on", "end_on", "status"],
   pad: ["reference", "order_id", "forecast_amount", "forecast_on", "actual_amount", "issued_on", "status"],
   certificates: ["number", "order_id", "result_type", "issued_on", "expires_on", "expiry_status"],
-  employees: ["npp", "name", "position", "staff_portfolio", "service_area", "unit_id", "employee_state", "actual_load"],
+  employees: ["npp", "name", "position", "staff_portfolio", "service_area", "unit_id", "employee_state", "fte_order_history", "actual_load"],
   competencies: ["employee_id", "name", "category", "issued_on", "expires_on", "source_status"],
   workload_reference: ["source_person", "order_id", "employee_id", "month", "reported_hours", "reported_fte"],
   fte_observations: ["source_person", "employee_id", "source_orders", "month", "basis", "person_days", "hours", "fte"],
@@ -46,6 +47,7 @@ const FIELDS = {
   expiry_status: { name: "expiry_status", label: "Status berlaku", kind: "select" },
   employee_state: { name: "employee_state", label: "Status personel" },
   actual_load: { name: "actual_load", label: "Beban aktual bulan ini" },
+  fte_order_history: { name: "fte_order_history", label: "Riwayat order FTE" },
 };
 const links = {
   orders: [
@@ -460,8 +462,10 @@ function LinkedDetail({ name, row, resources, revision }) {
     </div>}
     {name === "assignments" && data && <div className="inline-summary stack">
       <strong>Validasi penugasan</strong>
-      <span>{data.missing.length ? "Kompetensi perlu dilengkapi: " + data.missing.join(", ") : "Tidak ada syarat kompetensi yang belum terpenuhi."}</span>
-      <span>Jam harian: {number(data.daily_hours)} · Sisa kapasitas periode: {number(data.remaining)} jam · Jadwal beririsan: {data.conflicts.length}</span>
+      {data.period_complete === false ? <span>Tanggal berakhir belum tersedia.</span> : <>
+        <span>{data.missing.length ? "Kompetensi perlu dilengkapi: " + data.missing.join(", ") : "Tidak ada syarat kompetensi yang belum terpenuhi."}</span>
+        <span>Jam harian {number(data.daily_hours)} · Sisa kapasitas periode {number(data.remaining)} jam · Jadwal beririsan {data.conflicts.length}</span>
+      </>}
     </div>}
     {error && <Banner tone="error">{error}</Banner>}
     {available.length > 0 && <div className="related">
@@ -516,6 +520,8 @@ function RecordPanel({ name, spec, id, seed, meta, user, onClose, onSaved, readO
           {item.certificate_required && " · Sertifikat berlaku wajib"}
         </li>)}</ul>
       </section>}
+      {name === "employees" && meta.resources.fte_observations &&
+        <PersonnelFteHistory key={row.id} personId={row.id} revision={revision} canOpenOrders={Boolean(meta.resources.orders)} />}
       <LinkedDetail name={name} row={row} resources={meta.resources} revision={revision} />
       {data.attachments?.length > 0 && <ul className="attachment-list" aria-label="Unduh lampiran sertifikat">
         {data.attachments.map(file => <li key={file.id}><Download href={"/certificates/files/" + file.id + "/download"}>
@@ -598,18 +604,21 @@ export function ImportPanel({ name, spec, onDone }) {
   </div>;
 }
 
-function RowTable({ name, spec, rows, labels, loadByPerson, show, sort, sortBy, resources }) {
+function RowTable({ name, spec, rows, labels, loadByPerson, workbookCounts, show, sort, sortBy, resources }) {
   const fields = (columns[name] || spec.fields.filter((f) => f.kind !== "json").slice(0, 7).map((f) => f.name))
-    .map((key) => spec.fields.find((f) => f.name === key) || FIELDS[key]).filter(Boolean);
+    .map((key) => spec.fields.find((f) => f.name === key) || FIELDS[key])
+    .filter(field => field && (field.name !== "fte_order_history" || resources.fte_observations));
   return <div className="table-scroll">
     <table className="data-table">
       <thead><tr>{fields.map((field) => <th key={field.name} scope="col">
-        {["expiry_status", "employee_state", "actual_load"].includes(field.name) ? field.label : <button onClick={() => sortBy(field.name)} type="button">{field.label}
+        {["expiry_status", "employee_state", "actual_load", "fte_order_history"].includes(field.name) ? field.label : <button onClick={() => sortBy(field.name)} type="button">{field.label}
           {sort.field === field.name ? <span aria-hidden="true">{sort.direction === "asc" ? " ↑" : " ↓"}</span> : null}</button>}
       </th>)}<th scope="col"><span className="sr-only">Aksi</span></th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.id}>
         {fields.map((field, i) => <td key={field.name} className={i === 0 ? "table-lead" : ""}>
-          {field.name === "actual_load" ? <PersonLoad ratio={loadByPerson.get(row.id)} /> :
+          {field.name === "fte_order_history" ? (workbookCounts?.[row.id] && <button type="button" className="text-link"
+            aria-label={"Lihat riwayat FTE " + row.name} onClick={() => show(row.id)}>{number(workbookCounts[row.id].orders)}</button>) :
+            field.name === "actual_load" ? <PersonLoad ratio={loadByPerson.get(row.id)} /> :
             field.name === "employee_state" ? <Tag value={row.archived ? "Tidak aktif" : "Aktif"} /> :
             name === "employees" && field.name === "unit_id" && !row.unit_id ? row.unit || "—" :
             field.name === "expiry_status" ? <Tag value={row.validity === "tanpa_masa_berlaku" ? "tanpa_masa_berlaku" : !row.expires_on ? "belum_diketahui" : row.expires_on < today() ? "kedaluwarsa" : "dalam masa berlaku"} /> :
@@ -754,6 +763,9 @@ export function ResourcePanel({ name, route, meta, user, onChange, readOnly = fa
   const rows = data?.items || [];
   const directory = useRequest(name === "employees" && meta.resources.activities ? "/personnel/actual-workload?biu_staff=true" : null, revision);
   const loadByPerson = new Map((directory.data?.people || []).map(row => [row.id, row.actual_fte]));
+  const workbookParams = name === "employees" && meta.resources.fte_observations && rows.length
+    ? new URLSearchParams(rows.map(row => ["employee_id", row.id])).toString() : null;
+  const workbookCounts = useRequest(workbookParams ? "/analytics/personnel-fte/order-counts?" + workbookParams : null, revision).data;
   const canAdd = spec.creatable && !(name === "pad" && ["order-finance", "pad"].includes(route.page));
   const exportBlocked = data?.total > (meta.export_limit ?? 20000);
   const update = (id) => {
@@ -823,7 +835,7 @@ export function ResourcePanel({ name, route, meta, user, onChange, readOnly = fa
       loading && !rows.length ? <Loading /> : !rows.length ? <Empty title={search || used.length ? "Record tidak ditemukan" : "Belum ada record"}>
         {search || used.length ? "Ubah pencarian atau filter." : spec.creatable ? "Tambahkan record melalui formulir atau impor yang tersedia." : "Data muncul setelah sumber terkait tersedia."}
       </Empty> : <>
-        <RowTable name={name} spec={spec} rows={rows} labels={data.labels} loadByPerson={loadByPerson} resources={meta.resources}
+        <RowTable name={name} spec={spec} rows={rows} labels={data.labels} loadByPerson={loadByPerson} workbookCounts={workbookCounts} resources={meta.resources}
           show={setOpened} sort={sort} sortBy={(field) => { setOffset(0); setSort((old) => ({ field, direction: old.field === field && old.direction === "asc" ? "desc" : "asc" })); }} />
         <footer className="table-footer"><span>{number(offset + 1)}–{number(offset + rows.length)} dari {number(data.total)}</span>
           <div className="button-row"><button className="icon-button" aria-label="Halaman sebelumnya" disabled={offset === 0}
